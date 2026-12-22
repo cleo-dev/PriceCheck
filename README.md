@@ -4,10 +4,14 @@
 
 A price check plugin for Path of Exile 2: press **Alt+E** with the cursor on an item and see what it is worth in a window over the game, with no other program open.
 
-- **Gear, jewels and maps**: searches the trade site for the item's modifiers and shows the 10 cheapest listings, with an estimate (their median).
-- **Currency, gems and uniques**: shows the poe2scout price. For uniques it also searches the trade site.
+- **Gear, jewels and maps**: searches the trade site for what the item gives and shows the cheapest listings, with an estimate (the median of the first 10). Hold the cursor over a listing to see the item.
+- **Totals**: elemental resistance, life, mana, energy shield and attributes are searched as sums, as buyers do.
+- **Currency, gems and uniques**: shows the poe2scout and poe.ninja prices and the last 7 days. For currency it also shows what sellers offer now, for uniques the listings.
+- **Unidentified uniques**: shows which uniques the base can be, with their prices.
 - **The item card is the search**: click a line to take it into the search or out of it, and drag the minimum and maximum beside it. Tiers, prefixes, suffixes and rolls are shown at the left.
 - **Four ready-made searches**: crafting base, quick, exact and broad.
+- Also searched, when you click them: empty prefixes and suffixes, what a waystone gives, fractured, sanctified, mirrored and twice corrupted.
+- Pictures of the item and of currencies, from the game's own image server.
 - Filter the listings by currency, kind of sale and age, or open the same search on the site.
 - Esc or a click outside closes the window.
 
@@ -18,6 +22,18 @@ The game must be in English. The window is in English or Portuguese.
 The hotkey exists only while the game is in front. The plugin sends the game's own copy command (Ctrl+Alt+C), reads the item's text and puts back what was on your clipboard.
 
 The search uses the official site's API, without a login. The site limits searches per internet address: 5 in 10 s, 15 in 1 min, 30 in 5 min and 600 in 6 h. Going over blocks you for a while (30 min for the 5 min limit), so the plugin stops before that and says how long to wait. Other price tools on the same network use up the same limit.
+
+The site counts damage and defences as they would be at 20% quality, so the search does too ("Q20" in the window).
+
+## Updates and repair
+
+The plugin keeps its item data right by itself:
+
+- Twice a day it gets the trade site's own lists of modifiers, items and currencies, so a patch's new ones work on its first day, and the tables of this repository, which a workflow remakes every day. This can be turned off in the settings.
+- Downloads are checked before use and at every start. A damaged file is deleted and replaced; until then the tables that came with the plugin are used.
+- If the site does not know a part of a search, the plugin leaves that part out, searches again and looks for new data.
+- A league that ended gives way to the current one, a failed request is tried again, and a damaged settings file is set aside.
+- **Repair**, in the settings, deletes everything downloaded and gets it again. The settings also tell when there is a new version of the plugin.
 
 ## Build
 
@@ -31,9 +47,9 @@ The result is in `x64\Release\Plugins\PriceCheck`. GitHub Actions does the same 
 
 | Command | What for |
 |---|---|
-| `tests\run.cmd` | Tests, offline. With `--live` it also makes six searches on the site. |
+| `tests\run.cmd` | Tests, offline. With `--live` it also uses the trade site, poe.ninja and the image server. |
 | `tests\preview.cmd` | Builds a program that draws the window into images, without the game. |
-| `python tools/build_data.py` | Updates `data/` from Exiled Exchange 2 (after a patch with new modifiers or items). |
+| `python tools/build_data.py` | Updates `data/` from Exiled Exchange 2 (the `data` workflow does it every day). |
 | `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Remakes the text header after a change to `lang/en.json`. |
 
 This project is not affiliated with Grinding Gear Games.

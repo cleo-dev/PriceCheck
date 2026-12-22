@@ -1,6 +1,8 @@
-- New window: the item is shown as in the game, and a click on a line takes it into the search or out of it.
-- Minimum and maximum for every line, dragged beside the item. A right click clears one.
-- Four ready-made searches: crafting base, quick, exact and broad.
-- Prefix, suffix and tier of each modifier, and how good its roll is.
-- Listings can be filtered by currency and age, and show the item's quality.
-- Small whole numbers keep their minimum: "+1 Projectile" is searched as at least 1.
+- Pictures of the item and of currencies.
+- Totals: elemental resistance, life, mana, energy shield and attributes are searched as sums.
+- Damage and defences are compared at 20% quality, as the trade site does. Items below that were searched too low.
+- Currency: live offers of sellers, poe.ninja price and the last 7 days. The same week for uniques.
+- Hold the cursor over a listing to see the item, and load more than 10 listings. Each seller appears once.
+- Unidentified uniques show what they can be, with prices.
+- Waystones are searched by what they give. New filters: empty prefixes and suffixes, fractured, sanctified, mirrored, twice corrupted, required level, reload time.
+- The item data updates and repairs itself, so a game patch needs no new version of the plugin.

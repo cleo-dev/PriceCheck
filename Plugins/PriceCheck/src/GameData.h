@@ -2,12 +2,14 @@
 // Immutable once loaded, so any thread may read a loaded instance.
 #pragma once
 
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct StatInfo {
@@ -36,24 +38,52 @@ struct ItemInfo {
     std::string uniqueBase;
 };
 
+struct ItemIcon {
+    std::string path;                           // on the game's image server
+    int width = 1, height = 1;                  // in inventory cells
+};
+
 class GameData {
 public:
-    // Throws std::exception with a readable text when a file is missing or malformed.
+    // Throws std::exception with a readable text when a file is missing or malformed. Only the
+    // pictures may be missing.
     void Load(const std::filesystem::path& folder);
+
+    // Adds what the trade site's own lists have and the tables lack: modifiers, items and
+    // currencies of a patch the tables do not know yet. Each throws when its text is not that list,
+    // and changes nothing then.
+    void MergeOfficialStats(const std::string& json);
+    void MergeOfficialItems(const std::string& json);
+    void MergeOfficialCurrencies(const std::string& json);
+
+    // False for a stat id the trade site no longer has: it refuses a whole search for one.
+    bool SiteKnows(const std::string& tradeId) const { return m_officialIds.empty() || m_officialIds.contains(tradeId); }
 
     const std::vector<StatMatch>* FindStat(const std::string& text) const;
     const ItemInfo* FindItem(char ns, const std::string& name) const;
     const ItemInfo* FindByTradeTag(const std::string& tag) const;
+    const ItemIcon* FindIcon(char ns, const std::string& name) const;
+    std::string CurrencyImage(const std::string& tag) const;    // "" when unknown
+    std::string CurrencyGroup(const std::string& tag) const;    // the site's group: "Runes"
+    std::vector<std::string> UniquesOf(const std::string& base) const;
 
 private:
-    std::vector<StatInfo> m_stats;
+    void AddItem(ItemInfo info);
+
+    std::deque<StatInfo> m_stats;               // its elements stay in place when it grows
     std::vector<ItemInfo> m_items;
     std::unordered_map<std::string, std::vector<StatMatch>> m_statByText;
     std::unordered_map<std::string, size_t> m_itemByName;   // ns + name
     std::unordered_map<std::string, size_t> m_itemByTag;
+    std::unordered_map<std::string, ItemIcon> m_icons;      // ns + name
+    struct Currency { std::string image, group; };
+    std::unordered_map<std::string, Currency> m_currencies; // by trade tag
+    std::unordered_set<std::string> m_officialIds;
 };
 
 bool IsWeapon(std::string_view category);
 bool IsArmour(std::string_view category);
+// The category of a "Item Class:" line, for a base the tables do not have; "" for other classes.
+std::string CategoryOfClass(const std::string& itemClass);
 // The trade site's category id ("weapon.bow"), or "" when the category has none.
 std::string TradeCategory(const std::string& category);

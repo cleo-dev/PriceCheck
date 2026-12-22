@@ -91,6 +91,10 @@
     <ClCompile Include="src\HttpClient.cpp" />
     <ClCompile Include="src\TradeService.cpp" />
     <ClCompile Include="src\ItemCopier.cpp" />
+    <ClCompile Include="src\Files.cpp" />
+    <ClCompile Include="src\DataStore.cpp" />
+    <ClCompile Include="src\Images.cpp" />
+    <ClCompile Include="src\Trends.cpp" />
     <ClCompile Include="..\..\sdk\imgui\imgui.cpp" />
     <ClCompile Include="..\..\sdk\imgui\imgui_draw.cpp" />
     <ClCompile Include="..\..\sdk\imgui\imgui_tables.cpp" />
@@ -108,6 +112,11 @@
     <ClInclude Include="src\TradeService.h" />
     <ClInclude Include="src\ItemCopier.h" />
     <ClInclude Include="src\Widgets.h" />
+    <ClInclude Include="src\Worker.h" />
+    <ClInclude Include="src\Files.h" />
+    <ClInclude Include="src\DataStore.h" />
+    <ClInclude Include="src\Images.h" />
+    <ClInclude Include="src\Trends.h" />
     <ClInclude Include="src\lang_en.generated.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

@@ -4,10 +4,14 @@
 
 Plugin de preços para Path of Exile 2: aperte **Alt+E** com o cursor sobre um item e veja quanto ele vale numa janela sobre o jogo, sem outro programa aberto.
 
-- **Equipamentos, joias e mapas**: busca no site de trade pelos mods do item e mostra os 10 anúncios mais baratos, com uma estimativa (a mediana deles).
-- **Moedas, gemas e únicos**: mostra o preço do poe2scout. Para únicos, também busca no site de trade.
+- **Equipamentos, joias e mapas**: busca no site de trade pelo que o item dá e mostra os anúncios mais baratos, com uma estimativa (a mediana dos 10 primeiros). Pare o cursor sobre um anúncio para ver o item.
+- **Totais**: resistência elemental, vida, mana, escudo de energia e atributos são buscados somados, como os compradores fazem.
+- **Moedas, gemas e únicos**: mostra os preços do poe2scout e do poe.ninja e os últimos 7 dias. Para moedas, mostra também o que os vendedores oferecem agora; para únicos, os anúncios.
+- **Únicos não identificados**: mostra quais únicos a base pode ser, com os preços.
 - **O cartão do item é a busca**: clique numa linha para incluí-la ou tirá-la da busca e arraste o mínimo e o máximo ao lado. Tiers, prefixos, sufixos e rolagens aparecem à esquerda.
 - **Quatro buscas prontas**: base para craft, rápida, exata e ampla.
+- Também entram na busca, com um clique: prefixos e sufixos vazios, o que a waystone dá, fraturado, santificado, espelhado e corrompido duas vezes.
+- Imagens do item e das moedas, do servidor de imagens do próprio jogo.
 - Filtre os anúncios por moeda, tipo de venda e data, ou abra a mesma busca no site.
 - Esc ou um clique fora fecha a janela.
 
@@ -18,6 +22,18 @@ O jogo precisa estar em inglês. A janela aparece em inglês ou português.
 O atalho só existe enquanto o jogo está em primeiro plano. O plugin manda o comando de copiar do próprio jogo (Ctrl+Alt+C), lê o texto do item e devolve o que estava na sua área de transferência.
 
 A busca usa a API do site oficial, sem login. O site limita as buscas por endereço de internet: 5 em 10 s, 15 em 1 min, 30 em 5 min e 600 em 6 h. Quem passa disso fica bloqueado por um tempo (30 min no limite de 5 min), então o plugin para antes e avisa quanto falta. Outros programas de preço na mesma rede gastam o mesmo limite.
+
+O site conta dano e defesas como seriam com 20% de qualidade, e a busca faz o mesmo ("Q20" na janela).
+
+## Atualização e reparo
+
+O plugin mantém os dados dos itens certos sozinho:
+
+- Duas vezes por dia, busca as listas de mods, itens e moedas do próprio site de trade, então as novidades de um patch funcionam no primeiro dia, e as tabelas deste repositório, refeitas todo dia por um workflow. Dá para desligar nas configurações.
+- Os downloads são conferidos antes do uso e a cada início. Um arquivo danificado é apagado e trocado; até lá valem as tabelas que vieram com o plugin.
+- Se o site não conhece uma parte da busca, o plugin tira essa parte, busca de novo e procura dados novos.
+- Uma liga que acabou dá lugar à atual, um pedido que falhou é repetido e um arquivo de configurações danificado é posto de lado.
+- **Reparar**, nas configurações, apaga tudo o que foi baixado e baixa de novo. As configurações também avisam quando há versão nova do plugin.
 
 ## Compilar
 
@@ -31,9 +47,9 @@ O resultado fica em `x64\Release\Plugins\PriceCheck`. O GitHub Actions faz o mes
 
 | Comando | Para quê |
 |---|---|
-| `tests\run.cmd` | Testes, sem internet. Com `--live`, também faz seis buscas no site. |
+| `tests\run.cmd` | Testes, sem internet. Com `--live`, também usa o site de trade, o poe.ninja e o servidor de imagens. |
 | `tests\preview.cmd` | Compila um programa que desenha a janela em imagens, sem o jogo. |
-| `python tools/build_data.py` | Atualiza `data/` com os dados do Exiled Exchange 2 (depois de um patch com mods ou itens novos). |
+| `python tools/build_data.py` | Atualiza `data/` com os dados do Exiled Exchange 2 (o workflow `data` faz isso todo dia). |
 | `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Refaz o cabeçalho de textos depois de mudar `lang/en.json`. |
 
 Este projeto não é afiliado à Grinding Gear Games.

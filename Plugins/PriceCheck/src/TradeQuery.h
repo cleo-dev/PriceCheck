@@ -8,11 +8,11 @@
 #include <vector>
 
 struct Filter {
-    enum class Kind { Stat, Property };
+    enum class Kind { Stat, Property, Flag };   // a flag is a state the listings must have too
     Kind kind = Kind::Stat;
     std::string id;          // a trade stat id, or "group.filter" of a property ("equipment_filters.dps")
-    std::string text;        // a stat's line; a property's text key
-    std::string type;        // modifier type of a stat
+    std::string text;        // a stat's line; the text key of a property or flag
+    std::string type;        // modifier type of a stat; "pseudo" for a total of several
     char   affix = 0;        // see ParsedStat
     int    tier = 0;
     int    roll = -1;
@@ -20,7 +20,8 @@ struct Filter {
     bool   minor = false;    // shown on demand only: not searchable, or counted in another filter
     bool   enabled = false;
     bool   hasValue = false;
-    double value = 0.0;      // what the item has
+    double value = 0.0;      // what the item has, the way the site counts it
+    double shown = 0.0;      // what the item's own text says
     std::optional<double> minimum, maximum;   // the bounds searched for
     bool   lowIsBest = false;
     bool   decimals = false;
@@ -34,6 +35,7 @@ struct SearchOptions {
     bool useBase = true;                // this base only; otherwise every base of the category
     bool exactRarity = false;           // magic / rare only; otherwise every rarity but unique
     bool excludeCorrupted = false;
+    std::string uniqueName;             // what an unidentified unique is taken for; empty = any of its base
     int  statsNeeded = 0;               // how many of the enabled stats a listing must have; 0 = all
 };
 
@@ -55,6 +57,9 @@ Profile DefaultProfile(const Item& item);
 int     ProfilePercent(const Item& item, Profile profile, int percentBelow);   // how far below it searches
 void    ApplyProfile(const Item& item, Profile profile, int percentBelow, std::vector<Filter>& filters,
                      SearchOptions& options);                       // keeps status, currency and time
+
+// The site states physical damage and defences as they would be at 20% quality.
+double AtFullQuality(double value, int quality);
 
 bool CanSearchCategory(const Item& item);
 int  DefaultStatsNeeded(const std::vector<Filter>& filters);

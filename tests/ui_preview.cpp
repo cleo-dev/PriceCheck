@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
+#include <deque>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -16,16 +19,54 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
+#include <d3d11.h>
 #include "../sdk/plugin_sdk/PluginSDK.h"
 #include "../sdk/plugin_sdk/PluginUi.h"
 #include "../Plugins/PriceCheck/lib/nlohmann/json.hpp"
 
+#define GetAsyncKeyState(key) 0   // not the mouse of whoever is at the computer
 #define private public   // the preview opens an item as the hotkey would
 #include "../Plugins/PriceCheck/src/PriceCheck.cpp"
 #undef private
 
 static constexpr int kWidth = 900, kHeight = 900;
+
+static ID3D11Device* g_device = nullptr;
+static ID3D11DeviceContext* g_context = nullptr;
+
+struct Pixels { std::vector<unsigned char> data; int width = 0, height = 0; };
+
+// The pixels of a texture the plugin made.
+static const Pixels& ReadTexture(ImTextureID id) {
+    static std::map<ImTextureID, Pixels> read;
+    Pixels& p = read[id];
+    if (!p.data.empty()) return p;
+    ID3D11Resource* resource = nullptr;
+    reinterpret_cast<ID3D11ShaderResourceView*>(id)->GetResource(&resource);
+    auto* texture = static_cast<ID3D11Texture2D*>(resource);
+    D3D11_TEXTURE2D_DESC desc;
+    texture->GetDesc(&desc);
+    p.width = static_cast<int>(desc.Width);
+    p.height = static_cast<int>(desc.Height);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D* copy = nullptr;
+    g_device->CreateTexture2D(&desc, nullptr, &copy);
+    g_context->CopyResource(copy, texture);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    g_context->Map(copy, 0, D3D11_MAP_READ, 0, &mapped);
+    for (int y = 0; y < p.height; ++y) {
+        const auto* row = static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+        p.data.insert(p.data.end(), row, row + static_cast<size_t>(p.width) * 4);
+    }
+    g_context->Unmap(copy, 0);
+    copy->Release();
+    texture->Release();
+    return p;
+}
 
 static void Render(const std::string& path) {
     ImGui::Render();
@@ -36,6 +77,11 @@ static void Render(const std::string& path) {
     const ImDrawData* data = ImGui::GetDrawData();
     for (const ImDrawList* list : data->CmdLists) {
         for (const ImDrawCmd& cmd : list->CmdBuffer) {
+            // The atlas is no texture here (nobody uploads it): its command has no id.
+            const ImTextureID id = cmd.TexRef._TexData ? ImTextureID_Invalid : cmd.TexRef._TexID;
+            const Pixels* picture = id != ImTextureID_Invalid ? &ReadTexture(id) : nullptr;
+            const unsigned char* pixels = picture ? picture->data.data() : atlas;
+            const int texW = picture ? picture->width : atlasW, texH = picture ? picture->height : atlasH;
             for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3) {
                 const ImDrawVert* v[3];
                 for (int k = 0; k < 3; ++k) v[k] = &list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + i + k]];
@@ -55,7 +101,7 @@ static void Render(const std::string& path) {
                         for (int n = 0; n < 4; ++n) c[n] += w[k] * ((v[k]->col >> (8 * n)) & 255) / 255.0f;
                         u += w[k] * v[k]->uv.x; t += w[k] * v[k]->uv.y;
                     }
-                    const unsigned char* texel = atlas + 4 * (std::clamp((int)(t * atlasH), 0, atlasH - 1) * atlasW + std::clamp((int)(u * atlasW), 0, atlasW - 1));
+                    const unsigned char* texel = pixels + 4 * (std::clamp((int)(t * texH), 0, texH - 1) * texW + std::clamp((int)(u * texW), 0, texW - 1));
                     const float a = c[3] * texel[3] / 255.0f;
                     float* pixel = &image[3 * (static_cast<size_t>(y) * kWidth + x)];
                     for (int n = 0; n < 3; ++n) pixel[n] = pixel[n] * (1 - a) + a * c[n] * texel[n] / 255.0f;
@@ -88,6 +134,8 @@ int main(int argc, char** argv) {
     host.version = PLUGIN_SDK_VERSION;
     host.size_bytes = sizeof(HostAbi);
     host.imgui_context = ImGui::GetCurrentContext();
+    D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g_device, nullptr, &g_context);
+    host.d3d_device = g_device;
     host.prices.get_rates = [](float* divine, float* exalted) { *divine = 60.0f; *exalted = 0.2f; };
     host.prices.get_status = [](PriceStatusAbi* s) { *s = {}; s->loaded = 1; };
     host.prices.lookup_price = [](const char*, PriceResultAbi* r) { *r = {}; r->found = 1; r->chaos = 0.05f; return 1; };
@@ -101,7 +149,8 @@ int main(int argc, char** argv) {
     PluginSDK_AttachHost(&plugin, &host, reinterpret_cast<const char*>(folder.c_str()));
     PluginSDK_BindImGui(&plugin, host.imgui_context);
     plugin.OnEnable(true);
-    while (!plugin.m_service->Data() && plugin.m_service->DataError().empty()) Sleep(10);
+    const auto updated = [&] { const DataStatus s = plugin.m_store->Status(); return s.generation && !s.working && (s.checked || !s.problem.empty()); };
+    for (int i = 0; i < 300 && !updated(); ++i) Sleep(100);
 
     std::ifstream file(argv[2], std::ios::binary);
     const std::string text{ std::istreambuf_iterator<char>(file), {} };
@@ -115,13 +164,26 @@ int main(int argc, char** argv) {
         }
     };
     plugin.Open(text);
-    if (plugin.HasListedPrice() || plugin.m_problem) frames(4, [&] { plugin.DrawUI(); });
-    else {
+    if (plugin.HasOffers()) plugin.Search();
+    {
         do { frames(4, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(50); }
         while (plugin.m_service->State().status == SearchStatus::Searching);
+        for (int i = 0; i < 30; ++i) { frames(4, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(100); }   // pictures, trends
         frames(4, [&] { plugin.DrawUI(); });
     }
     Render(std::string(argv[3]) + "_window.bmp");
+
+    if (!plugin.m_state.listings.empty()) {   // the mouse on one of the last listings
+        ImGui::EndFrame();
+        for (int i = 0; i < 40; ++i) {
+            io.DeltaTime = 1.0f / 60.0f;
+            io.AddMousePosEvent(plugin.m_window.low.x + 40.0f, plugin.m_window.high.y - ImGui::GetFontSize() * 4.0f);
+            ImGui::NewFrame();
+            plugin.DrawUI();
+            if (i + 1 < 40) { ImGui::EndFrame(); Sleep(50); }
+        }
+        Render(std::string(argv[3]) + "_listing.bmp");
+    }
 
     // The mouse on the item's last line and on the box of its minimum.
     int failed = 0;

@@ -1,5 +1,5 @@
 // The look of the price window: colours, cards and the clickable lines of the item card. Everything
-// is drawn with shapes and the host's own font; there are no image files.
+// is drawn with shapes and the host's own font, but for the pictures of items (Images.h).
 #pragma once
 
 #include "../../../sdk/imgui/imgui.h"
@@ -23,6 +23,8 @@ constexpr ImU32 kRune = IM_COL32(150, 190, 210, 255);
 constexpr ImU32 kPrefix = IM_COL32(222, 98, 90, 255);
 constexpr ImU32 kSuffix = IM_COL32(104, 156, 226, 255);
 constexpr ImU32 kRoll = IM_COL32(190, 120, 214, 255);
+constexpr ImU32 kTotal = IM_COL32(222, 196, 128, 255);
+constexpr ImU32 kGood = IM_COL32(128, 190, 110, 255);
 constexpr ImU32 kBad = IM_COL32(214, 72, 62, 255);
 constexpr ImU32 kWarn = IM_COL32(240, 150, 90, 255);
 constexpr ImU32 kSelected = IM_COL32(74, 72, 80, 190);
@@ -223,6 +225,22 @@ inline bool CloseButton() {
     ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x + a, pos.y + a), ImVec2(pos.x + b, pos.y + b), color, 1.5f);
     ImGui::GetWindowDrawList()->AddLine(ImVec2(pos.x + b, pos.y + a), ImVec2(pos.x + a, pos.y + b), color, 1.5f);
     return clicked;
+}
+
+// The course of a price, over the full width given.
+inline void Sparkline(const std::vector<float>& points, float width, float height, ImU32 color) {
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(width, height));
+    if (points.size() < 2) return;
+    const auto [low, high] = std::minmax_element(points.begin(), points.end());
+    const float range = (std::max)(1.0f, *high - *low);
+    std::vector<ImVec2> line;
+    for (size_t i = 0; i < points.size(); ++i)
+        line.emplace_back(pos.x + width * static_cast<float>(i) / static_cast<float>(points.size() - 1),
+                          pos.y + 2.0f + (height - 4.0f) * (1.0f - (points[i] - *low) / range));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddPolyline(line.data(), static_cast<int>(line.size()), color, 0, 1.6f);
+    draw->AddCircleFilled(line.back(), 2.6f, color);
 }
 
 inline void BeginCard(const char* id) {

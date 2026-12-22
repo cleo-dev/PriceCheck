@@ -25,17 +25,22 @@ struct Item {
     Rarity rarity = Rarity::None;
     std::string name;                 // "Oblivion Strike"; the base for an item without own name
     std::string base;                 // "Rider Bow"
-    std::string category;             // GameData category; "" when the base is unknown
+    std::string category;             // GameData category; "" when neither base nor item class tells it
     std::string tradeTag;
     bool known = false;               // name or base was found in the item table
+    bool knownBase = false;
 
     int  itemLevel = 0;
     int  quality = 0;
     int  gemLevel = 0;
+    int  requiredLevel = 0;
     int  sockets = 0;
     int  stack = 1;
     bool corrupted = false;
     bool mirrored = false;
+    bool fractured = false;
+    bool twiceCorrupted = false;
+    bool sanctified = false;
     bool identified = true;
 
     double physicalDamage = 0.0;      // average per hit
@@ -43,9 +48,14 @@ struct Item {
     double chaosDamage = 0.0;
     double attacksPerSecond = 0.0;
     double critChance = 0.0;
+    double reloadTime = 0.0;
     int armour = 0, evasion = 0, energyShield = 0, ward = 0, block = 0, spirit = 0;
 
+    // Of a waystone, in percent but for the revives; -1 = not stated.
+    int revives = -1, packSize = -1, dropRarity = -1, monsterRarity = -1, monsterEffect = -1, waystoneChance = -1;
+
     std::vector<ParsedStat> stats;
+    int prefixes = 0, suffixes = 0;   // modifiers, not lines
 
     double PhysicalDps() const { return physicalDamage * attacksPerSecond; }
     double ElementalDps() const { return elementalDamage * attacksPerSecond; }

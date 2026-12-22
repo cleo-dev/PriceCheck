@@ -1,10 +1,13 @@
-"""Builds Plugins/PriceCheck/data/{stats,items}.json from Exiled Exchange 2's English data (MIT).
+"""Builds Plugins/PriceCheck/data/{stats,items,icons,manifest}.json from Exiled Exchange 2's English data (MIT).
 
     python tools/build_data.py            downloads the current data from GitHub
     python tools/build_data.py <folder>   reads stats.ndjson and items.ndjson from a folder
 
-Run it after a big game patch, once Exiled Exchange 2 has updated, and publish a new version.
+The data workflow runs it every day. Installed plugins take the new tables from the main branch, so
+a game patch needs no new version. The manifest tells them what changed; its date moves only then.
 """
+import datetime
+import hashlib
 import json
 import sys
 import urllib.request
@@ -12,6 +15,7 @@ from pathlib import Path
 
 SOURCE = 'https://raw.githubusercontent.com/Kvan7/Exiled-Exchange-2/master/renderer/public/data/en/'
 OUT = Path(__file__).resolve().parents[1] / 'Plugins' / 'PriceCheck' / 'data'
+IMAGES = 'https://web.poecdn.com'
 NAMESPACES = {'ITEM': 'I', 'GEM': 'G', 'UNIQUE': 'U'}
 
 
@@ -80,17 +84,40 @@ def build_items(lines):
     return items
 
 
+def build_icons(lines):
+    """{"I" + name: [path of the picture on the game's image server, cells wide, cells high]}"""
+    icons = {}
+    for line in lines:
+        name, icon = line.get('refName'), line.get('icon', '')
+        if name and line['namespace'] in NAMESPACES and icon.startswith(IMAGES + '/gen/image/'):
+            icons.setdefault(NAMESPACES[line['namespace']] + name,
+                             [icon[len(IMAGES):], line.get('w', 1), line.get('h', 1)])
+    return icons
+
+
 def write(name, data):
     path = OUT / name
     path.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf-8', newline='\n')
     print(f'{path}: {len(data)} entries, {path.stat().st_size // 1024} KiB')
 
 
+def write_manifest(names):
+    path = OUT / 'manifest.json'
+    files = {name: hashlib.sha256((OUT / name).read_bytes()).hexdigest() for name in names}
+    if path.exists() and json.loads(path.read_text(encoding='utf-8')).get('files') == files:
+        print('Nothing changed.')
+        return
+    write('manifest.json', {'format': 1, 'date': datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M'), 'files': files})
+
+
 if __name__ == '__main__':
     stats = build_stats(read_lines('stats.ndjson'))
-    items = build_items(read_lines('items.ndjson'))
+    item_lines = read_lines('items.ndjson')
+    items, icons = build_items(item_lines), build_icons(item_lines)
     if len(stats) < 1000 or len(items) < 1000:
         sys.exit('The source data looks incomplete; nothing was written.')
     OUT.mkdir(parents=True, exist_ok=True)
     write('stats.json', stats)
     write('items.json', items)
+    write('icons.json', icons)
+    write_manifest(['stats.json', 'items.json', 'icons.json'])

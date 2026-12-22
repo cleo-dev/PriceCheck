@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
 
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
@@ -12,6 +13,7 @@ namespace {
 
 constexpr wchar_t kHost[] = L"www.pathofexile.com";
 constexpr auto kCacheTime = std::chrono::minutes(5);
+constexpr auto kLeagueTime = std::chrono::hours(3);
 constexpr size_t kListings = 10;    // the most ids one fetch takes
 
 std::wstring Widen(const std::string& ascii) { return std::wstring(ascii.begin(), ascii.end()); }
@@ -56,6 +58,77 @@ SearchError Classify(const HttpResponse& r, std::string& detail) {
     }
 }
 
+// "+12% to [Resistances|Fire Resistance]" -> "+12% to Fire Resistance"
+std::string PlainText(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const size_t close = text[i] == '[' ? text.find(']', i) : std::string::npos;
+        if (close == std::string::npos) { out += text[i] == '\n' ? ' ' : text[i]; continue; }
+        const std::string inside = text.substr(i + 1, close - i - 1);
+        const size_t bar = inside.find('|');
+        out += bar == std::string::npos ? inside : inside.substr(bar + 1);
+        i = close;
+    }
+    return out;
+}
+
+// "Elemental Damage: 5-9, 3-4", or the name alone. Some names hold the places of their values: "{0}".
+std::string PropertyLine(const json& property) {
+    std::string name = PlainText(property.value("name", ""));
+    std::string values;
+    size_t index = 0;
+    for (const json& value : property.value("values", json::array())) {
+        const std::string text = PlainText(value.at(0).get<std::string>());
+        const std::string place = "{" + std::to_string(index++) + "}";
+        if (const size_t at = name.find(place); at != std::string::npos) name.replace(at, place.size(), text);
+        else values += (values.empty() ? "" : ", ") + text;
+    }
+    return values.empty() ? name : name + ": " + values;
+}
+
+Listing ParseListing(const json& entry) {
+    static constexpr std::pair<const char*, const char*> kMods[] = {
+        { "enchantMods", "enchant" }, { "runeMods", "rune" }, { "implicitMods", "implicit" }, { "fracturedMods", "fractured" },
+        { "explicitMods", "" }, { "craftedMods", "crafted" }, { "desecratedMods", "desecrated" }, { "mutatedMods", "" },
+    };
+    const json& listing = entry.at("listing");
+    const json& item = entry.at("item");
+    const json& price = listing.at("price");
+    Listing l;
+    l.amount = price.at("amount").get<double>();
+    l.currency = price.at("currency").get<std::string>();
+    l.indexed = listing.value("indexed", "");
+    l.instant = listing.contains("fee");
+    const json account = listing.value("account", json::object());
+    l.account = account.value("name", "");
+    l.online = account.contains("online") && account["online"].is_object();
+    l.name = item.value("name", "");
+    l.base = item.value("baseType", item.value("typeLine", ""));
+    l.rarity = item.value("rarity", "");
+    l.icon = item.value("icon", "");
+    l.itemLevel = item.value("ilvl", 0);
+    l.stack = item.value("stackSize", 1);
+    l.corrupted = item.value("corrupted", false);
+    for (const json& property : item.value("properties", json::array())) {   // "[Quality]": "+16%"
+        const std::string line = PropertyLine(property);
+        if (line.starts_with("Quality") && !property["values"].empty())
+            l.quality = std::atoi(property["values"][0][0].get<std::string>().c_str());
+        if (!line.empty()) l.properties.push_back(line);
+    }
+    for (const auto& [key, type] : kMods) {
+        for (const json& mod : item.value(key, json::array())) {
+            ListedMod m;
+            m.type = type;
+            m.text = PlainText(mod.is_string() ? mod.get<std::string>() : mod.at("description").get<std::string>());
+            if (mod.is_object())
+                for (const json& part : mod.value("mods", json::array()))
+                    if (const std::string tier = part.value("tier", ""); !tier.empty()) m.tier += (m.tier.empty() ? "" : "+") + tier;
+            l.mods.push_back(std::move(m));
+        }
+    }
+    return l;
+}
+
 }  // namespace
 
 std::string UrlEncode(const std::string& text) {
@@ -72,50 +145,73 @@ std::string UrlEncode(const std::string& text) {
 }
 
 bool ParseListings(const std::string& body, std::vector<Listing>& listings) {
-    try {
-        const json answer = json::parse(body);
-        for (const json& entry : answer.at("result")) {
-            if (!entry.is_object()) continue;    // sold since the search
-            const json& listing = entry.at("listing");
-            const json& item = entry.at("item");
-            const auto price = listing.find("price");
-            if (price == listing.end() || !price->is_object()) continue;
-            Listing l;
-            l.amount = price->at("amount").get<double>();
-            l.currency = price->at("currency").get<std::string>();
-            l.indexed = listing.value("indexed", "");
-            l.instant = listing.contains("fee");
-            const json account = listing.value("account", json::object());
-            l.account = account.value("name", "");
-            l.online = account.contains("online") && account["online"].is_object();
-            l.itemLevel = item.value("ilvl", 0);
-            l.stack = item.value("stackSize", 1);
-            for (const json& property : item.value("properties", json::array()))   // "[Quality]": "+16%"
-                if (property.value("name", "").find("Quality") != std::string::npos && !property["values"].empty())
-                    l.quality = std::atoi(property["values"][0][0].get<std::string>().c_str());
-            l.corrupted = item.value("corrupted", false);
-            listings.push_back(std::move(l));
+    const json answer = json::parse(body, nullptr, false);
+    if (!answer.is_object() || !answer.contains("result") || !answer["result"].is_array()) return false;
+    size_t good = 0, bad = 0;
+    for (const json& entry : answer["result"]) {
+        if (!entry.is_object()) continue;    // sold since the search
+        try {
+            if (!entry.at("listing").contains("price") || !entry["listing"]["price"].is_object()) continue;
+            listings.push_back(ParseListing(entry));
+            ++good;
+        } catch (const json::exception&) {
+            ++bad;                           // one odd listing must not hide the others
         }
-        return true;
-    } catch (const json::exception&) {
-        return false;
     }
+    return good > 0 || bad == 0;
 }
 
-TradeService::TradeService(const std::filesystem::path& dataFolder) : m_dataFolder(dataFolder) {
-    m_thread = std::thread([this] { Run(); });
+bool ParseOffers(const std::string& body, std::vector<Listing>& listings) {
+    const json answer = json::parse(body, nullptr, false);
+    if (!answer.is_object() || !answer.contains("result") || !(answer["result"].is_object() || answer["result"].empty())) return false;
+    for (const auto& [id, entry] : answer["result"].items()) {
+        try {
+            const json& listing = entry.at("listing");
+            for (const json& offer : listing.at("offers")) {
+                const double pay = offer.at("exchange").at("amount").get<double>(), get = offer.at("item").at("amount").get<double>();
+                if (pay <= 0.0 || get <= 0.0) continue;
+                Listing l;
+                l.amount = pay / get;
+                l.currency = offer["exchange"].at("currency").get<std::string>();
+                l.stack = offer["item"].value("stock", 1);
+                l.indexed = listing.value("indexed", "");
+                l.account = listing.at("account").value("name", "");
+                l.online = true;             // only those are asked for
+                listings.push_back(std::move(l));
+            }
+        } catch (const json::exception&) {}
+    }
+    return true;
 }
 
-TradeService::~TradeService() {
-    SetEvent(m_stop);
-    m_thread.join();
-    CloseHandle(m_wake);
-    CloseHandle(m_stop);
+bool RepairQuery(std::string& query, const std::string& message, const std::string& fallback) {
+    // "Unknown stat provided: explicit.stat_1"
+    constexpr std::string_view kStat = "Unknown stat provided: ";
+    if (message.starts_with(kStat)) {
+        const std::string id = message.substr(kStat.size());
+        json q = json::parse(query);
+        bool removed = false;
+        for (json& group : q["query"]["stats"]) {
+            json kept = json::array();
+            for (const json& f : group["filters"])
+                if (f.value("id", "") == id) removed = true;
+                else kept.push_back(f);
+            group["filters"] = kept;
+            if (group.contains("value") && group["value"].contains("min") && group["value"]["min"].get<int>() > static_cast<int>(kept.size()))
+                group["value"]["min"] = kept.size();
+        }
+        if (removed) query = q.dump();
+        return removed;
+    }
+    if (message.starts_with("Unknown item") && !fallback.empty() && fallback != query) {
+        query = fallback;
+        return true;
+    }
+    return false;
 }
 
-std::string TradeService::DataError() const {
-    std::lock_guard lock(m_mutex);
-    return m_dataError;
+TradeService::TradeService() {
+    m_worker.Post([this] { HttpClient http(kHost, m_worker.Stop()); LoadLeagues(http); });
 }
 
 std::vector<std::string> TradeService::Leagues() const {
@@ -128,57 +224,77 @@ SearchState TradeService::State() const {
     return m_state;
 }
 
-void TradeService::Search(const std::string& league, const std::string& query) {
+void TradeService::Refresh(SearchState& state, unsigned& seen) const {
+    std::lock_guard lock(m_mutex);
+    if (seen == m_version) return;
+    seen = m_version;
+    state = m_state;
+}
+
+unsigned TradeService::Begin() {
+    std::lock_guard lock(m_mutex);
+    m_state = SearchState();
+    m_state.status = SearchStatus::Searching;
+    ++m_version;
+    return ++m_generation;
+}
+
+void TradeService::Search(const std::string& league, const std::string& query, const std::string& fallback) {
+    const unsigned generation = Begin();
+    Post(generation, [=, this](HttpClient& http) { RunSearch(http, league, query, fallback, generation); });
+}
+
+void TradeService::Exchange(const std::string& league, const std::string& tag) {
+    const unsigned generation = Begin();
+    Post(generation, [=, this](HttpClient& http) { RunExchange(http, league, tag, generation); });
+}
+
+void TradeService::More() {
+    SearchState state;
+    unsigned generation = 0;
     {
         std::lock_guard lock(m_mutex);
-        m_jobLeague = league;
-        m_jobQuery = query;
-        m_hasJob = true;
-        ++m_generation;
-        m_state = SearchState();
-        m_state.status = SearchStatus::Searching;
+        if (!m_state.HasMore() || m_state.loadingMore) return;
+        m_state.loadingMore = true;
+        ++m_version;
+        state = m_state;
+        generation = m_generation;
     }
-    SetEvent(m_wake);
+    Post(generation, [=, this](HttpClient& http) mutable {
+        const bool good = Fetch(http, state, generation);
+        state.loadingMore = false;
+        if (!good) {   // the listings on the screen stay
+            state.status = SearchStatus::Done;
+            state.error = SearchError::None;
+        }
+        Publish(state, generation);
+        if (good) m_cache[state.key] = { state, Clock::now() + kCacheTime };
+    });
 }
 
 void TradeService::Reset() {
     std::lock_guard lock(m_mutex);
-    m_hasJob = false;
     ++m_generation;
+    ++m_version;
     m_state = SearchState();
 }
 
 void TradeService::Publish(const SearchState& state, unsigned generation) {
     std::lock_guard lock(m_mutex);
-    if (generation == m_generation) m_state = state;
+    if (generation != m_generation) return;
+    m_state = state;
+    ++m_version;
 }
 
-void TradeService::Run() {
-    try {
-        m_data.Load(m_dataFolder);
-        m_dataReady.store(true, std::memory_order_release);
-    } catch (const std::exception& e) {
-        std::lock_guard lock(m_mutex);
-        m_dataError = e.what();
-    }
-
-    HttpClient http(kHost, m_stop);
-    LoadLeagues(http);
-    const HANDLE handles[] = { m_stop, m_wake };
-    while (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
-        std::string league, query;
-        unsigned generation = 0;
+void TradeService::Post(unsigned generation, std::function<void(HttpClient&)> job) {
+    m_worker.Post([this, generation, job = std::move(job)] {
         {
             std::lock_guard lock(m_mutex);
-            if (!m_hasJob) continue;
-            m_hasJob = false;
-            league = m_jobLeague;
-            query = m_jobQuery;
-            generation = m_generation;
+            if (generation != m_generation) return;   // replaced before it started
         }
-        // An exception must not leave the thread: it would end the host program.
+        HttpClient http(kHost, m_worker.Stop());
         try {
-            RunSearch(http, league, query, generation);
+            job(http);
         } catch (const std::exception& e) {
             SearchState failed;
             failed.status = SearchStatus::Failed;
@@ -186,7 +302,7 @@ void TradeService::Run() {
             failed.detail = e.what();
             Publish(failed, generation);
         }
-    }
+    });
 }
 
 void TradeService::LoadLeagues(HttpClient& http) {
@@ -197,76 +313,131 @@ void TradeService::LoadLeagues(HttpClient& http) {
     std::vector<std::string> leagues;
     for (const json& league : answer["result"])
         if (league.is_object() && league.value("realm", "") == "poe2") leagues.push_back(league.value("id", ""));
+    if (leagues.empty()) return;
+    m_leaguesUntil = Clock::now() + kLeagueTime;
     std::lock_guard lock(m_mutex);
     m_leagues = std::move(leagues);
 }
 
-void TradeService::RunSearch(HttpClient& http, const std::string& wanted, const std::string& query, unsigned generation) {
-    SearchState state;
-    const auto fail = [&](SearchError error) {
-        state.status = SearchStatus::Failed;
-        state.error = error;
-        Publish(state, generation);
-    };
-    // Sends now or fails with the time to come back: a check that waits minutes is of no use.
-    const auto allowed = [&](RateLimiter& limiter) {
-        const auto now = Clock::now();
-        const auto wait = limiter.Wait(now);
-        if (wait.count() > 0 && (wait.count() > 3 || WaitForSingleObject(m_stop, static_cast<DWORD>(wait.count() * 1000)) !=
-                                                         WAIT_TIMEOUT)) {
-            state.retryAt = now + wait;
-            fail(SearchError::RateLimited);
-            return false;
+// The league to search: the wanted one while it exists, otherwise the current softcore league.
+std::string TradeService::ResolveLeague(HttpClient& http, const std::string& wanted) {
+    if (Clock::now() >= m_leaguesUntil) LoadLeagues(http);
+    const std::vector<std::string> leagues = Leagues();
+    if (leagues.empty()) return wanted;
+    const bool exists = std::find(leagues.begin(), leagues.end(), wanted) != leagues.end();
+    return exists ? wanted : leagues.front();
+}
+
+void TradeService::Fail(SearchState& state, SearchError error, unsigned generation) {
+    state.status = SearchStatus::Failed;
+    state.error = error;
+    Publish(state, generation);
+}
+
+// Sends now or fails with the time to come back: a check that waits minutes is of no use. A site
+// that does not answer, or answers with an error of its own, is asked once more.
+std::optional<HttpResponse> TradeService::Ask(HttpClient& http, RateLimiter& limiter, const std::wstring& path, const std::string* body,
+                                              SearchState& state, unsigned generation) {
+    for (int attempt = 0;; ++attempt) {
+        const auto wait = limiter.Wait(Clock::now());
+        if (wait.count() > 3 || (wait.count() > 0 && !m_worker.Sleep(static_cast<DWORD>(wait.count() * 1000)))) {
+            state.retryAt = Clock::now() + wait;
+            Fail(state, SearchError::RateLimited, generation);
+            return std::nullopt;
         }
         limiter.Sent(Clock::now());
-        return true;
-    };
-    const auto good = [&](RateLimiter& limiter, const HttpResponse& r) {
+        HttpResponse r = body ? http.Post(path, *body) : http.Get(path);
         if (r.ok) UpdateLimits(limiter, r);
-        const SearchError error = Classify(r, state.detail);
-        if (error == SearchError::None) return true;
-        const auto now = Clock::now();
-        state.retryAt = now + limiter.Wait(now);
-        fail(error);
-        return false;
-    };
-
-    std::string league = wanted;
-    if (league.empty()) {
-        if (Leagues().empty()) LoadLeagues(http);
-        const std::vector<std::string> leagues = Leagues();
-        if (leagues.empty()) return fail(SearchError::Network);
-        league = leagues.front();
+        if ((!r.ok || r.status >= 500) && attempt == 0 && m_worker.Sleep(1200)) continue;
+        return r;
     }
-    state.league = league;
+}
 
-    const std::string key = league + '\n' + query;
-    std::erase_if(m_cache, [now = Clock::now()](const auto& entry) { return entry.second.until <= now; });
-    if (const auto it = m_cache.find(key); it != m_cache.end()) return Publish(it->second.state, generation);
+bool TradeService::Good(RateLimiter& limiter, const HttpResponse& r, SearchState& state, unsigned generation) {
+    state.detail.clear();
+    const SearchError error = Classify(r, state.detail);
+    if (error == SearchError::None) return true;
+    const auto now = Clock::now();
+    state.retryAt = now + limiter.Wait(now);
+    Fail(state, error, generation);
+    return false;
+}
 
-    if (!allowed(m_searchLimit)) return;
-    const HttpResponse search = http.Post(L"/api/trade2/search/poe2/" + Widen(UrlEncode(league)), query);
-    if (!good(m_searchLimit, search)) return;
-    const json answer = json::parse(search.body);
-    state.queryId = answer.at("id").get<std::string>();
+// The next listings of a search into `state`.
+bool TradeService::Fetch(HttpClient& http, SearchState& state, unsigned generation) {
     std::string ids;
-    size_t count = 0;
-    for (const json& id : answer.at("result")) {
-        if (count++ == kListings) break;
-        ids += (ids.empty() ? "" : ",") + id.get<std::string>();
+    const size_t end = (std::min)(state.ids.size(), state.fetched + kListings);
+    for (size_t i = state.fetched; i < end; ++i) ids += (ids.empty() ? "" : ",") + state.ids[i];
+    if (ids.empty()) return true;
+    const std::wstring path = L"/api/trade2/fetch/" + Widen(ids) + L"?query=" + Widen(UrlEncode(state.queryId));
+    const auto r = Ask(http, m_fetchLimit, path, nullptr, state, generation);
+    if (!r || !Good(m_fetchLimit, *r, state, generation)) return false;
+    if (!ParseListings(r->body, state.listings)) {
+        state.detail = "unexpected answer";
+        Fail(state, SearchError::Server, generation);
+        return false;
     }
-    state.total = answer.value("total", static_cast<int>(count));
+    state.fetched = end;
+    return true;
+}
 
-    if (!ids.empty()) {
-        if (!allowed(m_fetchLimit)) return;
-        const HttpResponse fetch = http.Get(L"/api/trade2/fetch/" + Widen(ids) + L"?query=" + Widen(UrlEncode(state.queryId)));
-        if (!good(m_fetchLimit, fetch)) return;
-        if (!ParseListings(fetch.body, state.listings)) {
-            state.detail = "unexpected answer";
-            return fail(SearchError::Server);
-        }
+bool TradeService::FromCache(const std::string& key, unsigned generation) {
+    std::erase_if(m_cache, [now = Clock::now()](const auto& entry) { return entry.second.until <= now; });
+    const auto it = m_cache.find(key);
+    if (it == m_cache.end()) return false;
+    Publish(it->second.state, generation);
+    return true;
+}
+
+void TradeService::RunSearch(HttpClient& http, const std::string& wanted, std::string query, const std::string& fallback, unsigned generation) {
+    SearchState state;
+    state.league = ResolveLeague(http, wanted);
+    if (state.league.empty()) return Fail(state, SearchError::Network, generation);
+    state.key = state.league + '\n' + query;
+    if (FromCache(state.key, generation)) return;
+
+    const std::wstring path = L"/api/trade2/search/poe2/" + Widen(UrlEncode(state.league));
+    std::optional<HttpResponse> search;
+    while (true) {
+        search = Ask(http, m_searchLimit, path, &query, state, generation);
+        if (!search) return;
+        std::string message;
+        if (Classify(*search, message) != SearchError::Rejected || state.repairs >= 3 || !RepairQuery(query, message, fallback)) break;
+        ++state.repairs;
     }
+    if (!Good(m_searchLimit, *search, state, generation)) return;
+    const json answer = json::parse(search->body);
+    state.queryId = answer.at("id").get<std::string>();
+    for (const json& id : answer.at("result")) state.ids.push_back(id.get<std::string>());
+    state.total = answer.value("total", static_cast<int>(state.ids.size()));
+    if (!Fetch(http, state, generation)) return;
     state.status = SearchStatus::Done;
-    m_cache[key] = { state, Clock::now() + kCacheTime };
+    m_cache[state.key] = { state, Clock::now() + kCacheTime };
+    Publish(state, generation);
+}
+
+void TradeService::RunExchange(HttpClient& http, const std::string& wanted, const std::string& tag, unsigned generation) {
+    SearchState state;
+    state.exchange = true;
+    state.league = ResolveLeague(http, wanted);
+    if (state.league.empty()) return Fail(state, SearchError::Network, generation);
+    state.key = state.league + "\nexchange\n" + tag;
+    if (FromCache(state.key, generation)) return;
+
+    json have = json::array();
+    for (const char* currency : { "exalted", "divine" })
+        if (tag != currency) have.push_back(currency);
+    const std::string body = json{ { "query", { { "status", { { "option", "online" } } }, { "have", have }, { "want", json::array({ tag }) } } },
+                                   { "sort", { { "have", "asc" } } }, { "engine", "new" } }.dump();
+    const auto r = Ask(http, m_exchangeLimit, L"/api/trade2/exchange/poe2/" + Widen(UrlEncode(state.league)), &body, state, generation);
+    if (!r || !Good(m_exchangeLimit, *r, state, generation)) return;
+    if (!ParseOffers(r->body, state.listings)) {
+        state.detail = "unexpected answer";
+        return Fail(state, SearchError::Server, generation);
+    }
+    state.queryId = json::parse(r->body).value("id", "");
+    state.total = static_cast<int>(state.listings.size());
+    state.status = SearchStatus::Done;
+    m_cache[state.key] = { state, Clock::now() + kCacheTime };
     Publish(state, generation);
 }

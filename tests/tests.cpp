@@ -1,16 +1,24 @@
 // Console tests of everything that needs neither the game nor the host.
 //   tests.exe <repo>          parser, filters, queries, limiter, clipboard texts of tests/items
+//   tests.exe <repo> --data   only whether new tables are good enough to be handed out
 //   tests.exe <repo> --live   also searches the real trade site for a few items
 #include "../Plugins/PriceCheck/lib/nlohmann/json.hpp"
+#include "../Plugins/PriceCheck/src/DataStore.h"
+#include "../Plugins/PriceCheck/src/Files.h"
+#include "../Plugins/PriceCheck/src/Images.h"
 #include "../Plugins/PriceCheck/src/ItemParser.h"
 #include "../Plugins/PriceCheck/src/RateLimiter.h"
 #include "../Plugins/PriceCheck/src/TradeQuery.h"
 #include "../Plugins/PriceCheck/src/TradeService.h"
+#include "../Plugins/PriceCheck/src/Trends.h"
+
+#include <d3d11.h>
 
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 using nlohmann::json;
 
@@ -123,13 +131,15 @@ static void TestQuery() {
     CHECK(EnabledStats(filters) == 5 && options.statsNeeded == 3 && !options.useBase && options.excludeCorrupted);
     CHECK(q["stats"][0]["type"] == "count" && q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"].size() == 5);
     CHECK(q["filters"]["type_filters"]["filters"]["category"]["option"] == "accessory.ring" && !q.contains("type"));
-    CHECK(q["filters"]["type_filters"]["filters"]["rarity"]["option"] == "nonunique" && !q["filters"].contains("trade_filters"));
+    CHECK(q["filters"]["type_filters"]["filters"]["rarity"]["option"] == "nonunique" && !q["filters"]["trade_filters"]["filters"].contains("price"));
+    CHECK(q["filters"]["trade_filters"]["filters"]["collapse"]["option"] == "true");
 
     q = search(ring, Profile::Exact, filters, options);
     CHECK(q["type"] == "Prismatic Ring" && q["stats"][0]["type"] == "and" && q["stats"][0]["filters"].size() == 6);
     CHECK(q["stats"][0]["filters"][0]["value"]["min"] == 8);
     q = search(ring, Profile::Broad, filters, options);
-    CHECK(q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"][0]["value"]["min"] == 114);   // 143 - 20%
+    CHECK(q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"][2]["value"]["min"] == 114);   // 143 - 20%
+    CHECK(q["stats"][0]["filters"][0]["id"] == "pseudo.pseudo_total_elemental_resistance" && q["stats"][0]["filters"][0]["value"]["min"] == 31);   // 3 x 8 + 15
 
     options.currency = "exalted";
     options.listedWithin = "1week";
@@ -165,6 +175,128 @@ static void TestQuery() {
     CHECK(upper);
 }
 
+static const Filter* FindFilter(const std::vector<Filter>& filters, const std::string& id) {
+    for (const Filter& f : filters) if (f.id == id) return &f;
+    return nullptr;
+}
+
+static Item ParseText(const std::string& text) {
+    Item item;
+    CHECK(ParseItem(text, g_data, item));
+    return item;
+}
+
+static void TestTotals() {
+    const Item ring = ParseText("Item Class: Rings\nRarity: Rare\nRune Loop\nPrismatic Ring\n--------\nItem Level: 79\n--------\n"
+        "{ Implicit Modifier }\n+10(7-10)% to all Elemental Resistances (implicit)\n--------\n"
+        "{ Prefix Modifier \"A\" (Tier: 1) }\n+80(70-84) to maximum Life\n{ Suffix Modifier \"B\" (Tier: 1) }\n+30(28-32) to Strength\n"
+        "{ Suffix Modifier \"C\" (Tier: 1) }\n+40(36-40)% to Fire Resistance\n");
+    std::vector<Filter> filters = BuildFilters(ring);
+    const Filter* resistance = FindFilter(filters, "pseudo.pseudo_total_elemental_resistance");
+    const Filter* life = FindFilter(filters, "pseudo.pseudo_total_life");
+    const Filter* attributes = FindFilter(filters, "pseudo.pseudo_total_attributes");
+    CHECK(resistance && Near(resistance->value, 70) && resistance->usual);
+    CHECK(life && Near(life->value, 140) && attributes && Near(attributes->value, 30));
+    CHECK(!FindFilter(filters, "pseudo.pseudo_total_mana"));
+    CHECK(FindFilter(filters, "explicit.stat_3372524247") && !FindFilter(filters, "explicit.stat_3372524247")->usual);
+    const Filter* prefixes = FindFilter(filters, "pseudo.pseudo_number_of_empty_prefix_mods");
+    const Filter* suffixes = FindFilter(filters, "pseudo.pseudo_number_of_empty_suffix_mods");
+    CHECK(prefixes && Near(prefixes->value, 2) && !prefixes->usual && suffixes && Near(suffixes->value, 1));
+    SearchOptions options;
+    ApplyProfile(ring, Profile::Exact, 10, filters, options);   // the lines themselves, not their sums
+    for (const Filter& f : filters) CHECK(f.enabled == (f.kind == Filter::Kind::Stat && f.type != "pseudo"));
+
+    // The site counts damage and defences at 20% quality.
+    CHECK(Near(AtFullQuality(183, 0), 219.6) && Near(AtFullQuality(120, 20), 120) && Near(AtFullQuality(110, 10), 120) && Near(AtFullQuality(500, 29), 500));
+    const Item crown = Parse("NormalItem");   // armour 174 at 9%
+    const std::vector<Filter> crownFilters = BuildFilters(crown);
+    CHECK(FindFilter(crownFilters, "equipment_filters.ar")->value == 192 && FindFilter(crownFilters, "equipment_filters.ar")->shown == 174);
+
+    const Item map = Parse("RareMap");
+    CHECK(map.revives == 2 && map.dropRarity == 52 && map.packSize == 9 && map.monsterRarity == 23 && map.waystoneChance == 95);
+    filters = BuildFilters(map);
+    ApplyProfile(map, Profile::Quick, 10, filters, options);
+    const json q = json::parse(BuildQuery(map, filters, options))["query"];
+    CHECK(q["type"] == "Waystone (Tier 14)" && q["filters"]["map_filters"]["filters"]["map_iir"]["min"] == 47 && q["stats"][0]["filters"].empty());
+    const std::vector<Filter> noRevives = BuildFilters(Parse("RareMapFakeAllProps"));
+    CHECK(FindFilter(noRevives, "map_filters.map_revives") && FindFilter(noRevives, "map_filters.map_revives")->value == 0);
+    const std::vector<Filter> tablet = BuildFilters(Parse("TwoLineOneImplicitItem"));
+    CHECK(FindFilter(tablet, "pseudo.pseudo_number_of_uses_remaining") && FindFilter(tablet, "pseudo.pseudo_number_of_uses_remaining")->value == 17);
+
+    const Item bow = Parse("FracturedItem");
+    CHECK(bow.fractured && bow.requiredLevel == 78);
+    filters = BuildFilters(bow);
+    ApplyProfile(bow, Profile::Base, 10, filters, options);
+    CHECK(json::parse(BuildQuery(bow, filters, options))["query"]["filters"]["misc_filters"]["filters"]["fractured_item"]["option"] == "true");
+
+    // An unidentified unique is searched by its base until it is told apart.
+    const Item belt = ParseText("Item Class: Belts\nRarity: Unique\nHeavy Belt\n--------\nItem Level: 80\n--------\nUnidentified\n");
+    const std::vector<std::string> uniques = g_data.UniquesOf("Heavy Belt");
+    CHECK(!belt.identified && uniques.size() > 1);
+    options = SearchOptions();
+    json u = json::parse(BuildQuery(belt, {}, options))["query"];
+    CHECK(u["type"] == "Heavy Belt" && !u.contains("name") && u["filters"]["misc_filters"]["filters"]["identified"]["option"] == "false");
+    options.uniqueName = "Headhunter";
+    u = json::parse(BuildQuery(belt, {}, options))["query"];
+    CHECK(u["name"] == "Headhunter" && u["type"] == "Heavy Belt" && !u["filters"].contains("misc_filters"));
+}
+
+// What a game patch, a damaged file or a refused search must not break.
+static void TestRepair() {
+    const Item future = ParseText("Item Class: Rings\nRarity: Rare\nNew Loop\nUnheard Ring\n--------\nItem Level: 79\n");
+    CHECK(!future.known && future.category == "Ring" && CanSearchCategory(future));
+
+    std::string entries;
+    for (int i = 0; i < 1000; ++i) entries += R"({"id":"explicit.stat_)" + std::to_string(i) + R"(","text":"filler )" + std::to_string(i) + R"("},)";
+    const auto official = [&](const std::string& more) { return R"({"result":[{"id":"explicit","entries":[)" + entries + more + "]}]}"; };
+    GameData data;
+    data.Load(g_repo / "Plugins" / "PriceCheck" / "data");
+    bool refused = false;
+    try { data.MergeOfficialStats(R"({"result":[]})"); } catch (const std::exception&) { refused = true; }
+    CHECK(refused && data.SiteKnows("explicit.stat_3299347043"));
+    data.MergeOfficialStats(official(R"x({"id":"explicit.stat_3372524247","text":"+#% to Fire Resistance"},
+        {"id":"explicit.stat_new","text":"+#% to Moon Resistance"},{"id":"rune.stat_9","text":"# to Accuracy Rating (Local)"})x"));
+    Item item;
+    CHECK(ParseItem("Item Class: Rings\nRarity: Rare\nNew Loop\nGold Ring\n--------\n{ Suffix Modifier \"X\" (Tier: 1) }\n+12(10-15)% to Moon Resistance\n"
+                    "{ Suffix Modifier \"Y\" (Tier: 1) }\n+12(10-15)% to Fire Resistance\n{ Prefix Modifier \"Z\" (Tier: 1) }\n+80(70-84) to maximum Life\n", data, item));
+    CHECK(item.stats.size() == 3 && item.stats[0].tradeId == "explicit.stat_new" && Near(item.stats[0].value, 12));
+    CHECK(!item.stats[1].tradeId.empty() && item.stats[2].tradeId.empty());   // life is not on this made-up list
+
+    std::string query = R"({"query":{"stats":[{"type":"count","filters":[{"id":"a"},{"id":"b"}],"value":{"min":2}}]}})";
+    CHECK(RepairQuery(query, "Unknown stat provided: a", "") && json::parse(query)["query"]["stats"][0]["filters"].size() == 1 &&
+          json::parse(query)["query"]["stats"][0]["value"]["min"] == 1);
+    CHECK(!RepairQuery(query, "Unknown stat provided: c", "") && !RepairQuery(query, "Query is too complex", "x"));
+    CHECK(RepairQuery(query, "Unknown item base type", "fallback") && query == "fallback" && !RepairQuery(query, "Unknown item base type", "fallback"));
+
+    CHECK(Sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(IsNewerVersion("1.10.0", "1.9.9") && !IsNewerVersion("1.2.0", "1.2.0") && !IsNewerVersion("abc", "1.0.0"));
+    CHECK(ImagePath("https://web.poecdn.com/gen/image/A/b.png") == "/gen/image/A/b.png" && ImagePath("https://evil.example/gen/image/A.png").empty());
+
+    // A cache whose tables do not match their manifest, with damaged official lists.
+    const std::filesystem::path bundled = g_repo / "Plugins" / "PriceCheck" / "data", cache = g_repo / "x64" / "tests" / "cache";
+    std::filesystem::remove_all(cache);
+    for (const char* name : { "stats.json", "items.json", "icons.json" }) WriteFileSafely(cache / "tables" / name, "{\"half\": ");
+    WriteFileSafely(cache / "tables" / "manifest.json", R"({"format":1,"date":"2999-01-01","files":{"stats.json":"0","items.json":"0","icons.json":"0"}})");
+    WriteFileSafely(cache / "official" / "stats.json", "<html>");
+    {
+        DataStore store(bundled, cache, "1.0.0", false);
+        for (int i = 0; i < 500 && !store.Data(); ++i) Sleep(10);
+        CHECK(store.Data() && store.Data()->FindItem('I', "Divine Orb") && store.Status().problem.empty() && store.Status().date < "2999");
+    }
+    CHECK(!std::filesystem::exists(cache / "tables") && !std::filesystem::exists(cache / "official" / "stats.json"));
+}
+
+// Before the data workflow publishes tables: not every sample, whose items a patch can rename.
+static void TestTables() {
+    CHECK(g_data.FindItem('I', "Divine Orb") && g_data.FindByTradeTag("exalted") && g_data.FindItem('U', "Headhunter"));
+    CHECK(g_data.FindIcon('I', "Divine Orb") && g_data.FindIcon('U', "Headhunter"));
+    int lines = 0, searchable = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(g_repo / "tests" / "items"))
+        for (const ParsedStat& s : Parse(entry.path().stem().string()).stats) { ++lines; searchable += !s.tradeId.empty(); }
+    std::printf("tables: %d of %d sample modifiers found\n", searchable, lines);
+    CHECK(searchable * 10 >= lines * 8);
+}
+
 static void TestLimiter() {
     using namespace std::chrono_literals;
     const auto t = RateLimiter::Clock::now();
@@ -191,18 +323,77 @@ static void TestAnswers() {
         {"listing":{"price":null},"item":{}}]})", listings));
     CHECK(listings.size() == 1 && Near(listings[0].amount, 1.5) && listings[0].instant && listings[0].online && listings[0].corrupted && listings[0].quality == 16);
     CHECK(!ParseListings("<html>", listings));
+    listings.clear();
+    CHECK(ParseListings(R"({"result":[{"listing":{"price":{"amount":"odd"}},"item":{}},{"listing":{"price":{"amount":2,"currency":"exalted"}},
+        "item":{"name":"N","baseType":"Gold Ring","rarity":"Rare","properties":[{"name":"[Fire|Fire] Damage","values":[["1-2",0]]}],
+        "explicitMods":[{"description":"+5% to [Resistances|Fire Resistance]","mods":[{"tier":"S3"}]}],"runeMods":["old [form]"]}}]})", listings));
+    CHECK(listings.size() == 1 && listings[0].properties[0] == "Fire Damage: 1-2" && listings[0].mods.size() == 2 &&
+          listings[0].mods[0].text == "old form" && listings[0].mods[1].text == "+5% to Fire Resistance" && listings[0].mods[1].tier == "S3");
+    listings.clear();
+    CHECK(ParseOffers(R"({"id":"x","result":{"1":{"listing":{"account":{"name":"A"},"offers":[
+        {"exchange":{"currency":"exalted","amount":280},"item":{"amount":2,"stock":7}}]}},"2":{}}})", listings));
+    CHECK(listings.size() == 1 && Near(listings[0].amount, 140) && listings[0].stack == 7);
+    std::vector<TrendEntry> trends;
+    TrendRates rates;
+    CHECK(ParseTrends(R"({"core":{"primary":"divine","rates":{"exalted":300,"chaos":28}},"items":[{"id":"alch","name":"Orb of Alchemy"}],
+        "lines":[{"id":"alch","primaryValue":0.004,"sparkline":{"totalChange":-26,"data":[2,null,-26]}}]})", trends, rates));
+    CHECK(trends.size() == 1 && trends[0].tag == "alch" && trends[0].trend.points.size() == 2 && Near(rates.exaltedPerDivine, 300));
+    CHECK(!ParseTrends("<html>", trends, rates));
     CHECK(UrlEncode("Rise of X's") == "Rise%20of%20X%27s");
 }
 
+// Everything but the searches: updates of the tables, week of the prices, pictures.
+static void TestLiveData(const std::string& league) {
+    const auto wait = [](const auto& done) { for (int i = 0; i < 400 && !done(); ++i) Sleep(100); return done(); };
+    const std::filesystem::path cache = g_repo / "x64" / "tests" / "live";
+    std::filesystem::remove_all(cache);
+    // The plugin's own tables, made to look old: the ones of the repository must replace them.
+    const std::filesystem::path old = g_repo / "x64" / "tests" / "old";
+    std::filesystem::remove_all(old);
+    std::filesystem::copy(g_repo / "Plugins" / "PriceCheck" / "data", old);
+    json manifest = json::parse(ReadFile(old / "manifest.json").value_or(""));
+    manifest["date"] = "2000-01-01T00:00";
+    WriteFileSafely(old / "manifest.json", manifest.dump());
+    DataStore store(old, cache, "0.0.1", true);
+    wait([&] { const DataStatus s = store.Status(); return !s.working && (s.checked || !s.problem.empty()); });
+    const DataStatus status = store.Status();
+    std::printf("  live: tables of %s, problem: '%s', plugin %s\n", status.date.c_str(), status.problem.c_str(), status.newVersion.c_str());
+    CHECK(status.problem.empty() && !status.newVersion.empty() && status.date > "2026" && std::filesystem::exists(cache / "tables" / "stats.json"));
+    CHECK(store.Data()->SiteKnows("pseudo.pseudo_total_life") && !store.Data()->SiteKnows("explicit.stat_1"));
+    CHECK(!store.Data()->CurrencyImage("divine").empty() && store.Data()->CurrencyGroup("divine") == "Currency");
+
+    Trends trends;
+    CHECK(wait([&] { return trends.Get(league, "Currency", "chaos", "", "").status != Trend::Status::Loading; }));
+    const Trend chaos = trends.Get(league, "Currency", "chaos", "", "");
+    std::printf("  live: chaos %.4f div, %+.1f in a week, %zu points\n", chaos.divines, chaos.change, chaos.points.size());
+    CHECK(chaos.status == Trend::Status::Found && trends.Rates(league).chaosPerDivine > 0.0);
+
+    ID3D11Device* device = nullptr;
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr)));
+    {
+        Images images(cache / "images");
+        const std::string ring = g_data.FindIcon('I', "Prismatic Ring")->path, orb = store.Data()->CurrencyImage("divine");
+        CHECK(wait([&] { return images.Get(ring, 60, 60, device) && images.Get(orb, 20, 20, device); }));
+        const Picture* picture = images.Get(ring, 60, 60, device);
+        CHECK(picture && picture->texture && picture->width <= 60 && picture->height <= 60);
+    }
+    if (device) device->Release();
+}
+
 static void TestLive() {
-    TradeService service(g_repo / "Plugins" / "PriceCheck" / "data");
+    TradeService service;
+    for (int i = 0; i < 100 && service.Leagues().empty(); ++i) Sleep(100);
+    const std::vector<std::string> leagues = service.Leagues();
+    CHECK(!leagues.empty());
+    if (leagues.empty()) return;
+    std::thread other(TestLiveData, leagues.front());
     for (const char* name : { "RareWithImplicit", "FracturedItem", "UniqueItem", "MagicItem", "RareMap", "WandRareItem" }) {
         const Item item = Parse(name);
         std::vector<Filter> filters = BuildFilters(item);
         SearchOptions options;
         options.status = "any";
         ApplyProfile(item, DefaultProfile(item), 10, filters, options);
-        service.Search("", BuildQuery(item, filters, options));
+        service.Search("a league that ended", BuildQuery(item, filters, options));
         SearchState state;
         do { Sleep(50); state = service.State(); } while (state.status == SearchStatus::Searching);
         std::printf("  live: %-18s %s: %d found, %zu listed %s\n", name,
@@ -212,18 +403,52 @@ static void TestLive() {
         CHECK(state.status == SearchStatus::Done);
         Sleep(2600);   // under the site's 5 searches in 10 s
     }
+    const auto finish = [&] {
+        SearchState state;
+        do { Sleep(50); state = service.State(); } while (state.status == SearchStatus::Searching || state.loadingMore);
+        return state;
+    };
+    service.More();
+    SearchState state = finish();
+    std::printf("  live: more: %zu listed\n", state.listings.size());
+    CHECK(state.listings.size() > 10 && !state.listings[0].mods.empty() && !state.listings[0].icon.empty());
+    Sleep(2600);
+    service.Search("", R"({"query":{"status":{"option":"any"},"type":"Unheard Ring","stats":[{"type":"and","filters":[{"id":"explicit.stat_1"}]}]}})",
+                   R"({"query":{"status":{"option":"any"},"type":"Gold Ring","stats":[{"type":"and","filters":[{"id":"explicit.stat_1"}]}]}})");
+    state = finish();
+    std::printf("  live: repaired search: %d repairs, %d found %s\n", state.repairs, state.total, state.detail.c_str());
+    CHECK(state.status == SearchStatus::Done && state.repairs == 2 && state.total > 0);
+    service.Exchange("", "chaos");
+    state = finish();
+    std::printf("  live: exchange: %zu offers %s\n", state.listings.size(), state.detail.c_str());
+    CHECK(state.status == SearchStatus::Done && !state.listings.empty());
+    other.join();
 }
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::puts("usage: tests <repo> [--live]"); return 2; }
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     g_repo = argv[1];
-    g_data.Load(g_repo / "Plugins" / "PriceCheck" / "data");
-    TestEverySampleMatches();
-    TestParser();
-    TestQuery();
-    TestLimiter();
-    TestAnswers();
-    if (argc > 2 && std::string(argv[2]) == "--live") TestLive();
+    try {
+        g_data.Load(g_repo / "Plugins" / "PriceCheck" / "data");
+        if (argc > 2 && std::string(argv[2]) == "--data") {
+            TestTables();
+            std::puts(g_failed ? "FAILED" : "all passed");
+            return g_failed ? 1 : 0;
+        }
+        TestTables();
+        TestEverySampleMatches();
+        TestParser();
+        TestQuery();
+        TestTotals();
+        TestRepair();
+        TestLimiter();
+        TestAnswers();
+        if (argc > 2 && std::string(argv[2]) == "--live") TestLive();
+    } catch (const std::exception& e) {
+        ++g_failed;
+        std::printf("FAILED: %s\n", e.what());
+    }
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

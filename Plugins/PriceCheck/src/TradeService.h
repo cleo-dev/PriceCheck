@@ -1,32 +1,36 @@
-// The worker thread: loads the game data and the leagues, parses copied items and searches the
-// trade site. The UI thread hands it work and reads snapshots; it never waits for it.
+// Searches the trade site on a thread of its own. The UI thread hands it work and reads snapshots;
+// it never waits for it.
 #pragma once
 
-#include "GameData.h"
 #include "HttpClient.h"
-#include "ItemParser.h"
 #include "RateLimiter.h"
+#include "Worker.h"
 
-#include <atomic>
 #include <chrono>
-#include <filesystem>
+#include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
+struct ListedMod { std::string text, type, tier; };   // type "" = a plain modifier; tier "P5"
+
 struct Listing {
-    double amount = 0.0;
+    double amount = 0.0;         // for one item, or one unit of a currency
     std::string currency;        // the site's code: "divine"
     std::string account;
     std::string indexed;         // "2026-12-20T16:17:31Z"
     int  itemLevel = 0;
     int  quality = 0;
-    int  stack = 1;
+    int  stack = 1;              // of a currency offer: the seller's stock
     bool corrupted = false;
     bool online = false;
     bool instant = false;        // bought without the seller
+
+    std::string name, base, rarity, icon;   // the item itself; empty for a currency offer
+    std::vector<std::string> properties;
+    std::vector<ListedMod> mods;
 };
 
 enum class SearchStatus { Idle, Searching, Done, Failed };
@@ -39,59 +43,74 @@ struct SearchState {
     std::string  queryId;
     std::string  league;         // the league searched
     int  total = 0;
+    int  repairs = 0;            // what the site did not know and was searched without
+    bool exchange = false;       // offers of a currency, not listings of an item
+    bool loadingMore = false;
     std::vector<Listing> listings;
+    std::vector<std::string> ids;    // every listing found (the site gives up to 100)
+    size_t fetched = 0;              // how many of `ids` were asked for
+    std::string key;                 // of the cache
     std::chrono::steady_clock::time_point retryAt{};   // for RateLimited
+
+    bool HasMore() const { return status == SearchStatus::Done && fetched < ids.size(); }
 };
 
 class TradeService {
 public:
-    explicit TradeService(const std::filesystem::path& dataFolder);
-    ~TradeService();
+    TradeService();
     TradeService(const TradeService&) = delete;
     TradeService& operator=(const TradeService&) = delete;
 
-    // The loaded tables, or nullptr while they load or after a failure (see DataError).
-    const GameData* Data() const { return m_dataReady.load(std::memory_order_acquire) ? &m_data : nullptr; }
-    std::string DataError() const;
-
     std::vector<std::string> Leagues() const;   // the current softcore league first; empty until known
 
-    // Replaces a search that has not started yet. An empty league is the current softcore one.
-    void Search(const std::string& league, const std::string& query);
+    // Each replaces a search that has not started yet. An empty league, or one that ended, is the
+    // current softcore one. `fallback` is searched when the site does not know the item of `query`.
+    void Search(const std::string& league, const std::string& query, const std::string& fallback = {});
+    void Exchange(const std::string& league, const std::string& tag);   // offers of a currency
+    void More();                                // the next listings of the search shown
     void Reset();                               // forgets the last search
     SearchState State() const;
+    // Copies the state into `state` when it is not the one `seen` stands for: cheap on every frame.
+    void Refresh(SearchState& state, unsigned& seen) const;
 
 private:
-    void Run();
+    unsigned Begin();
+    void Post(unsigned generation, std::function<void(HttpClient&)> job);
     void LoadLeagues(HttpClient& http);
-    void RunSearch(HttpClient& http, const std::string& league, const std::string& query, unsigned generation);
+    std::string ResolveLeague(HttpClient& http, const std::string& wanted);
+    std::optional<HttpResponse> Ask(HttpClient& http, RateLimiter& limiter, const std::wstring& path, const std::string* body,
+                                    SearchState& state, unsigned generation);
+    bool Good(RateLimiter& limiter, const HttpResponse& r, SearchState& state, unsigned generation);
+    void Fail(SearchState& state, SearchError error, unsigned generation);
+    bool Fetch(HttpClient& http, SearchState& state, unsigned generation);
+    bool FromCache(const std::string& key, unsigned generation);
+    void RunSearch(HttpClient& http, const std::string& league, std::string query, const std::string& fallback, unsigned generation);
+    void RunExchange(HttpClient& http, const std::string& league, const std::string& tag, unsigned generation);
     void Publish(const SearchState& state, unsigned generation);
 
     struct Cached { SearchState state; std::chrono::steady_clock::time_point until; };
 
-    const std::filesystem::path m_dataFolder;
-    GameData m_data;
-    std::atomic<bool> m_dataReady{ false };
-
     // The worker's own.
     RateLimiter m_searchLimit{ { { 5, 10 }, { 15, 60 }, { 30, 300 } } };
     RateLimiter m_fetchLimit{ { { 12, 4 }, { 16, 12 }, { 50, 300 } } };
+    RateLimiter m_exchangeLimit{ { { 5, 15 }, { 10, 90 }, { 30, 300 } } };
     std::unordered_map<std::string, Cached> m_cache;
+    std::chrono::steady_clock::time_point m_leaguesUntil{};
 
     mutable std::mutex m_mutex;
-    std::string m_dataError;
     std::vector<std::string> m_leagues;
-    std::string m_jobLeague, m_jobQuery;
-    bool m_hasJob = false;
-    unsigned m_generation = 0;                  // moves with every Search / Reset
+    unsigned m_generation = 0;                  // moves with every search and Reset
     SearchState m_state;
+    unsigned m_version = 1;                     // moves with every change of m_state
 
-    HANDLE m_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE m_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    std::thread m_thread;                       // last: starts when everything above exists
+    Worker m_worker;                            // last: its jobs use everything above
 };
 
 // For URLs: everything but letters, digits and -_.~ as %XX.
 std::string UrlEncode(const std::string& text);
 // The answers of the trade site; false when the text is not the JSON expected.
 bool ParseListings(const std::string& body, std::vector<Listing>& listings);
+bool ParseOffers(const std::string& body, std::vector<Listing>& listings);
+// Changes a refused query so that it can be sent again; false when the site's message names
+// nothing that can be left out.
+bool RepairQuery(std::string& query, const std::string& message, const std::string& fallback);

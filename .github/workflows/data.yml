@@ -1,0 +1,52 @@
+# Remakes the item tables every day. Installed plugins take them from the main branch, so a game
+# patch needs no new version. Tables that fail the check are not published.
+name: data
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tables:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        shell: bash
+        run: |
+          python tools/build_data.py
+          git add -A Plugins/PriceCheck/data
+          git diff --cached --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - if: steps.build.outputs.changed
+        shell: cmd
+        run: tests\run.cmd --data
+      - if: steps.build.outputs.changed
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update the item tables"
+          git push
+
+  # Fails, and so sends an e-mail, when the headers the plugin is built with have a new version.
+  headers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SOURCE: ${{ secrets.HEADERS_SOURCE }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: env.SOURCE != ''
+        run: |
+          for pair in plugin_sdk/PluginAbi.h:PLUGIN_SDK_VERSION imgui/imgui.h:IMGUI_VERSION_NUM; do
+            file=${pair%%:*} name=${pair##*:}
+            ours=$(grep -E "^#define $name " "sdk/$file" | awk '{print $3}')
+            theirs=$(curl -fsS --retry 3 "$SOURCE/$file" | grep -E "^#define $name " | awk '{print $3}')
+            echo "$name: $ours here, $theirs there"
+            test -n "$theirs" && test "$ours" = "$theirs"
+          done

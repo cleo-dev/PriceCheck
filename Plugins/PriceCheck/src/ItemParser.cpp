@@ -226,6 +226,7 @@ bool MatchStat(std::string line, const std::string& type, const GameData& data, 
             out.value = *match->constant;
             out.hasValue = true;
         }
+        if (!data.SiteKnows(out.tradeId)) out.tradeId.clear();   // one such id and the site refuses the search
         return true;
     }
     return false;
@@ -322,6 +323,8 @@ bool ParseModSection(const Lines& section, const GameData& data, Item& item) {
             std::string type = plain;
             if (IsModHeader(section[i])) {
                 type = ParseModHeader(section[i++], affix, tier);
+                item.prefixes += affix == 'P';
+                item.suffixes += affix == 'S';
                 if (type == "explicit") type = plain;
             }
             Lines lines;
@@ -356,6 +359,7 @@ void ParseProperty(const std::string& line, Item& item) {
         item.elementalDamage += AverageDamage(v);
     else if (After(line, "Chaos Damage: ", v)) item.chaosDamage = AverageDamage(v);
     else if (After(line, "Critical Hit Chance: ", v)) item.critChance = FirstNumber(v);
+    else if (After(line, "Reload Time: ", v)) item.reloadTime = FirstNumber(v);
     else if (After(line, "Attacks per Second: ", v)) item.attacksPerSecond = FirstNumber(v);
     else if (After(line, "Armour: ", v)) item.armour = static_cast<int>(FirstNumber(v));
     else if (After(line, "Evasion Rating: ", v)) item.evasion = static_cast<int>(FirstNumber(v));
@@ -365,7 +369,17 @@ void ParseProperty(const std::string& line, Item& item) {
     else if (After(line, "Spirit: ", v)) item.spirit = static_cast<int>(FirstNumber(v));
     else if (After(line, "Sockets: ", v)) item.sockets = static_cast<int>(std::count(v.begin(), v.end(), 'S'));
     else if (After(line, "Level: ", v) && item.rarity == Rarity::Gem) item.gemLevel = static_cast<int>(FirstNumber(v));
-    else if (line == "Corrupted" || line == "Twice Corrupted" || line == "Unmodifiable") item.corrupted = true;
+    else if (After(line, "Requires: Level ", v)) item.requiredLevel = static_cast<int>(FirstNumber(v));
+    else if (After(line, "Revives Available: ", v)) item.revives = static_cast<int>(FirstNumber(v));
+    else if (After(line, "Pack Size: ", v)) item.packSize = static_cast<int>(FirstNumber(v));
+    else if (After(line, "Item Rarity: ", v)) item.dropRarity = static_cast<int>(FirstNumber(v));
+    else if (After(line, "Monster Rarity: ", v)) item.monsterRarity = static_cast<int>(FirstNumber(v));
+    else if (After(line, "Monster Effectiveness: ", v)) item.monsterEffect = static_cast<int>(FirstNumber(v));
+    else if (After(line, "Waystone Drop Chance: ", v)) item.waystoneChance = static_cast<int>(FirstNumber(v));
+    else if (line == "Corrupted" || line == "Unmodifiable") item.corrupted = true;
+    else if (line == "Twice Corrupted") item.corrupted = item.twiceCorrupted = true;
+    else if (line == "Sanctified") item.sanctified = true;
+    else if (line == "Fractured Item") item.fractured = true;
     else if (line == "Mirrored") item.mirrored = true;
     else if (line == "Unidentified" || line.starts_with("Unidentified (")) item.identified = false;
 }
@@ -388,7 +402,7 @@ std::string MagicBase(const std::string& name, const GameData& data) {
     return best;
 }
 
-void Identify(const GameData& data, Item& item) {
+void Identify(const GameData& data, const std::string& itemClass, Item& item) {
     for (const std::string_view prefix : { "Superior ", "Exceptional " })
         if (item.base.starts_with(prefix)) item.base.erase(0, prefix.size());
 
@@ -409,7 +423,8 @@ void Identify(const GameData& data, Item& item) {
         item.category = base->category;
         item.tradeTag = base->tradeTag;
     }
-    item.known = base != nullptr;
+    if (item.category.empty()) item.category = CategoryOfClass(itemClass);   // a base newer than the tables
+    item.known = item.knownBase = base != nullptr;
     if (item.rarity == Rarity::Unique && data.FindItem('U', item.name)) item.known = true;
     if (item.name.empty()) item.name = item.base;
 }
@@ -434,9 +449,10 @@ bool ParseItem(const std::string& text, const GameData& data, Item& item) {
     }
 
     Lines names;
+    std::string itemClass;
     for (const std::string& line : sections[0]) {
         std::string rarity;
-        if (line.starts_with("Item Class: ")) continue;
+        if (After(line, "Item Class: ", itemClass)) continue;
         if (!After(line, "Rarity: ", rarity)) { names.push_back(line); continue; }
         if (rarity == "Normal" || rarity == "Quest") item.rarity = Rarity::Normal;
         else if (rarity == "Magic") item.rarity = Rarity::Magic;
@@ -448,7 +464,7 @@ bool ParseItem(const std::string& text, const GameData& data, Item& item) {
     if (names.empty() || item.rarity == Rarity::None) return false;
     if (names.size() > 1) item.name = names[0];
     item.base = names.back();
-    Identify(data, item);
+    Identify(data, itemClass, item);
 
     for (size_t i = 1; i < sections.size(); ++i) {
         const bool carriesMods = item.rarity != Rarity::Currency && item.rarity != Rarity::Gem;

@@ -169,7 +169,7 @@ public:
         LoadSettings();
         const std::filesystem::path cache = DirectoryPath() / "cache";
         m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, PluginSDK_GetInfo()->version, m_settings.updates);
-        m_service = std::make_unique<TradeService>();
+        m_service = std::make_unique<TradeService>(cache);
         m_trends = std::make_unique<Trends>();
         m_images = std::make_unique<Images>(cache / "images");
         m_copier = std::make_unique<ItemCopier>();

@@ -58,6 +58,7 @@ private:
     DataStatus m_status;
     std::time_t m_nextCheck = 0, m_lastAsked = 0;
     int m_failures = 0;
+    int m_wait = 0;                  // the worker's: seconds the sites asked to stay away
 
     Worker m_worker;                 // last: its jobs use everything above
 };

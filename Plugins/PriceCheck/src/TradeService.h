@@ -7,6 +7,7 @@
 #include "Worker.h"
 
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -57,7 +58,7 @@ struct SearchState {
 
 class TradeService {
 public:
-    TradeService();
+    explicit TradeService(const std::filesystem::path& cache);   // a folder of its own files
     TradeService(const TradeService&) = delete;
     TradeService& operator=(const TradeService&) = delete;
 
@@ -90,6 +91,8 @@ private:
 
     struct Cached { SearchState state; std::chrono::steady_clock::time_point until; };
 
+    const std::filesystem::path m_leagueFile;   // the last list, for when the site gives none
+
     // The worker's own.
     RateLimiter m_searchLimit{ { { 5, 10 }, { 15, 60 }, { 30, 300 } } };
     RateLimiter m_fetchLimit{ { { 12, 4 }, { 16, 12 }, { 50, 300 } } };
@@ -108,6 +111,8 @@ private:
 
 // For URLs: everything but letters, digits and -_.~ as %XX.
 std::string UrlEncode(const std::string& text);
+// The current softcore league first; empty when the text is not the site's list.
+std::vector<std::string> ParseLeagues(const std::string& body);
 // The answers of the trade site; false when the text is not the JSON expected.
 bool ParseListings(const std::string& body, std::vector<Listing>& listings);
 bool ParseOffers(const std::string& body, std::vector<Listing>& listings);

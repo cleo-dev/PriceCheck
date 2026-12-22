@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <stdexcept>
 
@@ -48,9 +49,11 @@ std::string VerifiedDate(const std::filesystem::path& folder) {
     }
 }
 
-std::string Fetch(HttpClient& http, const std::wstring& path) {
+// `wait` becomes the seconds a site asks to stay away.
+std::string Fetch(HttpClient& http, const std::wstring& path, int& wait) {
     HttpResponse r = http.Get(path);
     if (!r.ok) throw std::runtime_error("no connection");
+    if (const auto it = r.headers.find("retry-after"); it != r.headers.end() && r.status != 200) wait = (std::max)(wait, std::atoi(it->second.c_str()));
     if (r.status != 200) throw std::runtime_error("HTTP " + std::to_string(r.status));
     return std::move(r.body);
 }
@@ -182,6 +185,7 @@ void DataStore::Check(bool force) {
         m_status.working = true;
     }
     std::string problem;
+    m_wait = 0;
     try {
         problem = UpdateTables();
         const std::string other = UpdateOfficial();
@@ -203,7 +207,7 @@ void DataStore::Check(bool force) {
     } else {
         // Again after 2, 10 and 30 minutes, then every 2 hours.
         static constexpr int kMinutes[] = { 2, 10, 30, 120 };
-        m_nextCheck = now + 60 * kMinutes[(std::min)(m_failures++, 3)];
+        m_nextCheck = now + (std::max)(60 * kMinutes[(std::min)(m_failures++, 3)], (std::min)(m_wait, 24 * 60 * 60) + 30);
         m_status.problem = problem;
     }
 }
@@ -211,7 +215,7 @@ void DataStore::Check(bool force) {
 std::string DataStore::UpdateTables() {
     try {
         HttpClient http(L"raw.githubusercontent.com", m_worker.Stop());
-        const std::string text = Fetch(http, std::wstring(kRepository) + L"manifest.json");
+        const std::string text = Fetch(http, std::wstring(kRepository) + L"manifest.json", m_wait);
         const Manifest wanted = ParseManifest(text);
         const std::filesystem::path tables = m_cache / "tables", fresh = m_cache / "new";
         if (wanted.date <= (std::max)(VerifiedDate(tables), VerifiedDate(m_bundled))) return {};
@@ -219,7 +223,7 @@ std::string DataStore::UpdateTables() {
         std::error_code error;
         std::filesystem::remove_all(fresh, error);
         for (const char* name : kTables) {
-            const std::string content = Fetch(http, kRepository + Wide(name));
+            const std::string content = Fetch(http, kRepository + Wide(name), m_wait);
             if (Sha256(content) != wanted.hashes.at(name)) throw std::runtime_error("a download is damaged");
             if (!WriteFileSafely(fresh / name, content)) throw std::runtime_error("the cache folder cannot be written");
         }
@@ -237,7 +241,7 @@ std::string DataStore::UpdateOfficial() {
     try {
         HttpClient http(L"www.pathofexile.com", m_worker.Stop());
         for (const char* name : kOfficial) {
-            const std::string text = Fetch(http, L"/api/trade2/data/" + Wide(name));
+            const std::string text = Fetch(http, L"/api/trade2/data/" + Wide(name), m_wait);
             GameData scratch;
             MergeOfficial(scratch, name, text);   // throws when it is not that list
             if (!WriteFileSafely(m_cache / "official" / (std::string(name) + ".json"), text))

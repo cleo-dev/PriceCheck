@@ -339,6 +339,8 @@ static void TestAnswers() {
         "lines":[{"id":"alch","primaryValue":0.004,"sparkline":{"totalChange":-26,"data":[2,null,-26]}}]})", trends, rates));
     CHECK(trends.size() == 1 && trends[0].tag == "alch" && trends[0].trend.points.size() == 2 && Near(rates.exaltedPerDivine, 300));
     CHECK(!ParseTrends("<html>", trends, rates));
+    CHECK(ParseLeagues(R"({"result":[{"id":"A","realm":"poe2"},{"id":"B","realm":"pc"},{"realm":"poe2"}]})") == std::vector<std::string>{ "A" } &&
+          ParseLeagues("<html>").empty());
     CHECK(UrlEncode("Rise of X's") == "Rise%20of%20X%27s");
 }
 
@@ -381,7 +383,7 @@ static void TestLiveData(const std::string& league) {
 }
 
 static void TestLive() {
-    TradeService service;
+    TradeService service(g_repo / "x64" / "tests" / "service");   // kept, so that runs in a row spare the site
     for (int i = 0; i < 100 && service.Leagues().empty(); ++i) Sleep(100);
     const std::vector<std::string> leagues = service.Leagues();
     CHECK(!leagues.empty());

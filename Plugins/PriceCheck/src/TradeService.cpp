@@ -1,5 +1,7 @@
 #include "TradeService.h"
 
+#include "Files.h"
+
 #include "../lib/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -210,8 +212,26 @@ bool RepairQuery(std::string& query, const std::string& message, const std::stri
     return false;
 }
 
-TradeService::TradeService() {
-    m_worker.Post([this] { HttpClient http(kHost, m_worker.Stop()); LoadLeagues(http); });
+std::vector<std::string> ParseLeagues(const std::string& body) {
+    std::vector<std::string> leagues;
+    const json answer = json::parse(body, nullptr, false);
+    if (!answer.is_object() || !answer.contains("result") || !answer["result"].is_array()) return leagues;
+    for (const json& league : answer["result"])
+        if (league.is_object() && league.value("realm", "") == "poe2")
+            if (const std::string id = league.value("id", ""); !id.empty()) leagues.push_back(id);
+    return leagues;
+}
+
+TradeService::TradeService(const std::filesystem::path& cache) : m_leagueFile(cache / "leagues.json") {
+    m_worker.Post([this] {
+        if (const auto saved = ReadFile(m_leagueFile)) {
+            std::vector<std::string> leagues = ParseLeagues(*saved);
+            std::lock_guard lock(m_mutex);
+            m_leagues = std::move(leagues);
+        }
+        HttpClient http(kHost, m_worker.Stop());
+        LoadLeagues(http);
+    });
 }
 
 std::vector<std::string> TradeService::Leagues() const {
@@ -307,14 +327,15 @@ void TradeService::Post(unsigned generation, std::function<void(HttpClient&)> jo
 
 void TradeService::LoadLeagues(HttpClient& http) {
     const HttpResponse r = http.Get(L"/api/trade2/data/leagues");
-    if (!r.ok || r.status != 200) return;
-    const json answer = json::parse(r.body, nullptr, false);
-    if (!answer.is_object() || !answer.contains("result") || !answer["result"].is_array()) return;
     std::vector<std::string> leagues;
-    for (const json& league : answer["result"])
-        if (league.is_object() && league.value("realm", "") == "poe2") leagues.push_back(league.value("id", ""));
-    if (leagues.empty()) return;
+    if (r.ok && r.status == 200) leagues = ParseLeagues(r.body);
+    if (leagues.empty()) {   // the known ones stay; ask again when the site allows it
+        const int wait = std::atoi(Header(r, "retry-after").c_str());
+        m_leaguesUntil = Clock::now() + std::chrono::seconds(std::clamp(wait, 20, 3600));
+        return;
+    }
     m_leaguesUntil = Clock::now() + kLeagueTime;
+    WriteFileSafely(m_leagueFile, r.body);
     std::lock_guard lock(m_mutex);
     m_leagues = std::move(leagues);
 }

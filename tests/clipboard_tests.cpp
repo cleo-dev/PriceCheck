@@ -1,0 +1,125 @@
+// Tests of ItemCopier without the user's clipboard, keyboard or desktop: the program starts itself
+// again in a window station of its own, which has its own clipboard, and SendInput is a stand-in
+// that plays the game.
+#include <Windows.h>
+
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+static std::vector<INPUT> g_keys;
+static std::function<void()> g_game;   // what the game does with the copy command
+static std::thread g_gameThread;
+static UINT FakeSendInput(UINT count, INPUT* inputs, int) {
+    g_keys.assign(inputs, inputs + count);
+    if (g_gameThread.joinable()) g_gameThread.join();
+    g_gameThread = std::thread([] { Sleep(40); g_game(); });
+    return count;
+}
+#define SendInput FakeSendInput
+#define private public
+#include "../Plugins/PriceCheck/src/ItemCopier.cpp"
+#undef private
+
+static int g_failed = 0;
+#define CHECK(condition) \
+    do { if (!(condition)) { ++g_failed; std::printf("FAILED line %d: %s\n", __LINE__, #condition); } } while (0)
+
+static const char kItem[] = "Item Class: Rings\r\nRarity: Rare\r\nRune Loop\r\nPrismatic Ring\r\n--------\r\nItem Level: 79\r\n";
+
+static std::vector<char> Wide(const wchar_t* text) {
+    const char* bytes = reinterpret_cast<const char*>(text);
+    return { bytes, bytes + (wcslen(text) + 1) * sizeof(wchar_t) };
+}
+
+static std::string Press(ItemCopier& copier) {
+    while (!PostThreadMessageW(GetThreadId(copier.m_thread.native_handle()), WM_HOTKEY, kHotkeyId, 0)) Sleep(5);
+    for (int i = 0; i < 300; ++i) {
+        if (auto copy = copier.TakeCopy()) return *copy;
+        // This thread owns the clipboard at first: whoever empties it waits for this answer.
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        Sleep(10);
+    }
+    return "no answer";
+}
+
+static int Inside() {
+    wchar_t station[64] = {};
+    GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, station, sizeof(station), nullptr);
+    if (_wcsicmp(station, L"WinSta0") == 0) { std::puts("FAILED: this is the user's clipboard"); return 1; }
+
+    const UINT custom = RegisterClipboardFormatW(L"PriceCheckTest");
+    const SavedClipboard before = { { CF_UNICODETEXT, Wide(L"my text \u00e7") }, { custom, { 1, 2, 3, 0, 5 } } };
+    const HWND window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    const auto put = [](const SavedClipboard& content) {
+        const HWND owner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        Restore(owner, content);
+        DestroyWindow(owner);
+    };
+    const auto unchanged = [&] {
+        SavedClipboard now;
+        if (!Save(nullptr, now)) return false;
+        for (const auto& [format, bytes] : before) {
+            bool found = false;
+            for (const auto& [f, b] : now) found |= f == format && b.size() >= bytes.size() && std::equal(bytes.begin(), bytes.end(), b.begin());
+            if (!found) return false;
+        }
+        return true;
+    };
+
+    ItemCopier copier;
+    Restore(window, before);
+    CHECK(unchanged());
+
+    g_game = [&] { put({ { CF_UNICODETEXT, Wide(std::wstring(kItem, kItem + sizeof(kItem) - 1).c_str()) } }); };
+    CHECK(Press(copier) == kItem);
+    CHECK(unchanged());
+    const WORD expected[] = { VK_CONTROL, VK_MENU, 'C', 'C', VK_MENU, VK_CONTROL };
+    CHECK(g_keys.size() == 6);
+    for (size_t i = 0; i < g_keys.size() && i < 6; ++i)
+        CHECK(g_keys[i].ki.wVk == expected[i] && ((g_keys[i].ki.dwFlags & KEYEVENTF_KEYUP) != 0) == (i >= 3));
+
+    g_game = [] {};                                        // the cursor is over nothing
+    CHECK(Press(copier).empty());
+    CHECK(unchanged());
+
+    g_game = [&] { put({ { CF_UNICODETEXT, Wide(L"another program's copy") } }); };
+    CHECK(Press(copier).empty());
+    CHECK(ReadText(nullptr) == "another program's copy");  // left where it is
+
+    if (g_gameThread.joinable()) g_gameThread.join();
+    std::printf(g_failed ? "%d FAILED\n" : "clipboard: all passed\n", g_failed);
+    return g_failed ? 1 : 0;
+}
+
+int main(int argc, char**) {
+    if (argc > 1) return Inside();
+    const HWINSTA own = GetProcessWindowStation();
+    SECURITY_ATTRIBUTES inherit{ sizeof(inherit), nullptr, TRUE };
+    const HWINSTA station = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, &inherit);
+    if (!station || !SetProcessWindowStation(station)) { std::printf("FAILED: no window station (%lu)\n", GetLastError()); return 1; }
+    const HDESK desktop = CreateDesktopW(L"Default", nullptr, nullptr, 0, GENERIC_ALL, &inherit);
+    wchar_t name[128] = {};
+    GetUserObjectInformationW(station, UOI_NAME, name, sizeof(name), nullptr);
+    SetProcessWindowStation(own);
+    if (!desktop) { std::printf("FAILED: no desktop (%lu)\n", GetLastError()); return 1; }
+
+    std::wstring where = std::wstring(name) + L"\\Default";
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring command = L"\"" + std::wstring(path) + L"\" --inside";
+    STARTUPINFOW startup{ sizeof(startup) };
+    startup.lpDesktop = where.data();
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(path, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) return 1;
+    DWORD code = 1;
+    if (WaitForSingleObject(process.hProcess, 30000) != WAIT_OBJECT_0) { std::puts("FAILED: timed out"); TerminateProcess(process.hProcess, 1); }
+    else GetExitCodeProcess(process.hProcess, &code);
+    return static_cast<int>(code);
+}

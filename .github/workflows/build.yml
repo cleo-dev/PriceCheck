@@ -1,0 +1,75 @@
+# Builds PriceCheck.dll and tests it on every push. A tag vX.Y.Z also publishes a release with
+# PriceCheck.zip, in the layout of an installed plugin.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: tests\run.cmd
+
+  dll:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the plugin's version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: grep -qxF "    \"${GITHUB_REF_NAME#v}\"," Plugins/PriceCheck/src/PriceCheck.cpp
+      - name: The generated texts match lang/
+        shell: bash
+        run: |
+          python tools/plugin_i18n/gen.py Plugins/PriceCheck
+          git diff --exit-code
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          & $msbuild PriceCheck.sln -p:Configuration=Release -p:Platform=x64 -m -v:m -nologo
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Pack
+        shell: pwsh
+        run: |
+          $from = 'x64/Release/Plugins/PriceCheck'
+          $to = New-Item -ItemType Directory 'package/Plugins/PriceCheck'
+          Copy-Item "$from/PriceCheck.dll", "$from/lang", "$from/data" $to -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PriceCheck
+          path: package
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, dll]
+    runs-on: windows-2022
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PriceCheck
+          path: package
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive package/Plugins PriceCheck.zip
+          gh release create $env:GITHUB_REF_NAME PriceCheck.zip --verify-tag --title "Price Check $env:GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md

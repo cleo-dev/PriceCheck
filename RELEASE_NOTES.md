@@ -1,0 +1,5 @@
+- Alt+E over an item opens a window with its price, without leaving the game.
+- Gear, jewels and maps: searches the trade site by modifiers, shows the 10 cheapest listings and an estimate.
+- Currency, gems and unique items: shows the poe2scout price.
+- Each modifier can be turned off and its minimum dragged; the same search opens on the site with one click.
+- Texts in English and Portuguese. The game itself must be in English.

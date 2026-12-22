@@ -1,37 +1,39 @@
 # Price Check
 
-Plugin para Path of Exile 2: aperte **Alt+E** com o cursor sobre um item e veja o preço dele numa janela sobre o jogo, sem outro programa aberto.
+**English** | [Português](README.pt-BR.md)
 
-- **Equipamentos, joias e mapas**: busca no site de trade pelos mods do item, com os 10 anúncios mais baratos e uma estimativa (a mediana deles).
-- **Moedas, gemas e únicos**: mostra o preço do poe2scout que o próprio POE já carrega.
-- Dá para desmarcar mods, arrastar os mínimos, exigir só parte dos mods, trocar o tipo de anúncio e abrir a mesma busca no site.
-- Esc ou um clique fora fecha a janela.
+A price check plugin for Path of Exile 2: press **Alt+E** with the cursor on an item and see what it is worth in a window over the game, with no other program open.
 
-O jogo precisa estar em inglês. A janela aparece em português ou inglês, conforme o idioma do POE.
+- **Gear, jewels and maps**: searches the trade site for the item's modifiers and shows the 10 cheapest listings, with an estimate (their median).
+- **Currency, gems and uniques**: shows the poe2scout price. For uniques it also searches the trade site.
+- **The item card is the search**: click a line to take it into the search or out of it, and drag the minimum and maximum beside it. Tiers, prefixes, suffixes and rolls are shown at the left.
+- **Four ready-made searches**: crafting base, quick, exact and broad.
+- Filter the listings by currency, kind of sale and age, or open the same search on the site.
+- Esc or a click outside closes the window.
 
+The game must be in English. The window is in English or Portuguese.
 
-## Como funciona
+## How it works
 
-O atalho só existe enquanto o jogo está em primeiro plano. O plugin manda o comando de copiar do próprio jogo (Ctrl+Alt+C), lê o texto do item e devolve o que estava na sua área de transferência.
+The hotkey exists only while the game is in front. The plugin sends the game's own copy command (Ctrl+Alt+C), reads the item's text and puts back what was on your clipboard.
 
-A busca usa a API do site oficial, sem login. O site limita as buscas por endereço de internet: 5 em 10 s, 15 em 1 min, 30 em 5 min e 600 em 6 h. Quem passa disso fica bloqueado por um tempo (30 min no limite de 5 min), então o plugin para antes e avisa quanto falta. Outros programas de preço na mesma rede gastam o mesmo limite.
+The search uses the official site's API, without a login. The site limits searches per internet address: 5 in 10 s, 15 in 1 min, 30 in 5 min and 600 in 6 h. Going over blocks you for a while (30 min for the 5 min limit), so the plugin stops before that and says how long to wait. Other price tools on the same network use up the same limit.
 
-## Compilar
+## Build
 
-Com o Visual Studio 2022 (ou Build Tools) e as ferramentas de C++:
+With Visual Studio 2022 (or its Build Tools) and the C++ tools:
 
 ```
 msbuild PriceCheck.sln -p:Configuration=Release -p:Platform=x64
 ```
 
-O resultado fica em `x64\Release\Plugins\PriceCheck`. O GitHub Actions faz o mesmo a cada push; uma tag `vX.Y.Z`, igual à versão em `PriceCheck.cpp`, publica a release com as notas de `RELEASE_NOTES.md`.
+The result is in `x64\Release\Plugins\PriceCheck`. GitHub Actions does the same on every push. A tag `vX.Y.Z`, equal to the version in `PriceCheck.cpp`, publishes the release with the notes of `RELEASE_NOTES.md`.
 
-| Comando | Para quê |
+| Command | What for |
 |---|---|
-| `tests\run.cmd` | Testes, sem internet. Com `--live`, também faz seis buscas no site. |
-| `tests\preview.cmd` | Compila um programa que desenha a janela em imagens, sem o jogo nem o POE. |
-| `python tools/build_data.py` | Atualiza `data/` com os dados do Exiled Exchange 2 (depois de um patch com mods ou itens novos). |
-| `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Refaz o cabeçalho de textos depois de mudar `lang/en.json`. |
+| `tests\run.cmd` | Tests, offline. With `--live` it also makes six searches on the site. |
+| `tests\preview.cmd` | Builds a program that draws the window into images, without the game. |
+| `python tools/build_data.py` | Updates `data/` from Exiled Exchange 2 (after a patch with new modifiers or items). |
+| `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Remakes the text header after a change to `lang/en.json`. |
 
-
-Este projeto não é afiliado à Grinding Gear Games.
+This project is not affiliated with Grinding Gear Games.

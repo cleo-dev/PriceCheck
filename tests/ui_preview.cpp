@@ -123,6 +123,34 @@ int main(int argc, char** argv) {
     }
     Render(std::string(argv[3]) + "_window.bmp");
 
+    // The mouse on the item's last line and on the box of its minimum.
+    int failed = 0;
+    if (!plugin.m_rows.empty()) {
+        const auto frame = [&](ImVec2 mouse, int button, bool down) {
+            io.DeltaTime = 1.0f / 60.0f;
+            io.AddMousePosEvent(mouse.x, mouse.y);
+            if (button >= 0) io.AddMouseButtonEvent(button, down);
+            for (int i = 0; i < 3; ++i) { ImGui::NewFrame(); plugin.DrawUI(); ImGui::EndFrame(); }
+        };
+        const auto row = plugin.m_rows.back();
+        const Filter& f = plugin.m_filters[row.filter];
+        const float y = (row.top + row.bottom) * 0.5f;
+        const ImVec2 line((plugin.m_window.low.x + plugin.m_window.high.x) * 0.5f, y), box(plugin.m_bounds.low.x + 30.0f, y);
+        const auto expect = [&](bool ok, const char* what) { if (!ok) { ++failed; std::printf("FAILED: %s\n", what); } };
+
+        const bool was = f.enabled;
+        frame(line, -1, false); frame(line, 0, true); frame(line, 0, false);
+        expect(f.enabled != was, "a click on a line toggles it");
+        if (f.enabled) { frame(line, 0, true); frame(line, 0, false); }
+        const std::optional<double> before = f.minimum;
+        frame(box, -1, false); frame(box, 0, true); frame(ImVec2(box.x + 80.0f, y), -1, true); frame(ImVec2(box.x + 80.0f, y), 0, false);
+        expect(f.minimum && f.minimum != before && f.enabled, "dragging a minimum changes it and turns the line on");
+        frame(box, -1, false); frame(box, 1, true); frame(box, 1, false);
+        expect(!f.minimum, "a right click clears it");
+        expect(plugin.m_changed && plugin.m_open, "the search is marked as changed");
+        if (!failed) std::puts("clicks: all passed");
+    }
+
     frames(4, [&] {
         ImGui::SetNextWindowPos(ImVec2(20, 20));
         ImGui::SetNextWindowSize(ImVec2(640, 0));
@@ -133,5 +161,5 @@ int main(int argc, char** argv) {
     Render(std::string(argv[3]) + "_settings.bmp");
     plugin.OnDisable();
     ImGui::DestroyContext();
-    return 0;
+    return failed ? 1 : 0;
 }

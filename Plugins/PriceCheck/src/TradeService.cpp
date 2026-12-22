@@ -90,6 +90,9 @@ bool ParseListings(const std::string& body, std::vector<Listing>& listings) {
             l.online = account.contains("online") && account["online"].is_object();
             l.itemLevel = item.value("ilvl", 0);
             l.stack = item.value("stackSize", 1);
+            for (const json& property : item.value("properties", json::array()))   // "[Quality]": "+16%"
+                if (property.value("name", "").find("Quality") != std::string::npos && !property["values"].empty())
+                    l.quality = std::atoi(property["values"][0][0].get<std::string>().c_str());
             l.corrupted = item.value("corrupted", false);
             listings.push_back(std::move(l));
         }

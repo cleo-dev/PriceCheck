@@ -22,6 +22,7 @@ struct Listing {
     std::string account;
     std::string indexed;         // "2026-12-20T16:17:31Z"
     int  itemLevel = 0;
+    int  quality = 0;
     int  stack = 1;
     bool corrupted = false;
     bool online = false;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdlib>
 #include <string_view>
 
@@ -81,6 +82,7 @@ struct Number {
     double value = 0.0;
     std::string text;       // "+8"
     bool decimals = false;
+    double roll = -1.0;     // 0 to 1 from the low to the high end of "(5-8)"; -1 = no range
 };
 
 // Replaces every rolled number ("+8(5-8)") by '#'. A range that is not numeric, such as the names
@@ -113,6 +115,11 @@ std::string ReplaceNumbers(const std::string& line, std::vector<Number>& numbers
                 const std::string range = line.substr(end + 1, close - end - 1);
                 if (range.find_first_not_of("0123456789.+-") == std::string::npos) {
                     n.decimals = n.decimals || range.find('.') != std::string::npos;
+                    if (const size_t dash = range.find('-', 1); dash != std::string::npos) {
+                        const double a = std::strtod(range.c_str(), nullptr);
+                        const double b = std::strtod(range.c_str() + dash + 1, nullptr);
+                        if (a != b) n.roll = std::clamp((n.value - (std::min)(a, b)) / std::fabs(b - a), 0.0, 1.0);
+                    }
                     end = close + 1;
                 }
             }
@@ -205,6 +212,16 @@ bool MatchStat(std::string line, const std::string& type, const GameData& data, 
             if (averaged > 1) out.decimals = true;
             if (match->negate) out.value = -out.value;
             out.hasValue = true;
+
+            double rolls = 0.0;
+            int ranged = 0;
+            for (const Number& n : values)
+                if (n.roll >= 0.0) { rolls += n.roll; ++ranged; }
+            if (ranged > 0) {
+                const bool lowIsBest = match->negate != (match->stat->better < 0);
+                const double roll = rolls / ranged;
+                out.roll = static_cast<int>(std::lround((lowIsBest ? 1.0 - roll : roll) * 100.0));
+            }
         } else if (match->constant) {
             out.value = *match->constant;
             out.hasValue = true;
@@ -227,7 +244,7 @@ std::string DisplayText(const std::string& line) {
     return out;
 }
 
-void ParseStatLines(Lines lines, const std::string& type, int tier, const GameData& data, Item& item) {
+void ParseStatLines(Lines lines, const std::string& type, char affix, int tier, const GameData& data, Item& item) {
     // Reminder texts stand in parentheses, over one or more lines.
     bool reminder = false;
     std::erase_if(lines, [&](const std::string& line) {
@@ -240,6 +257,7 @@ void ParseStatLines(Lines lines, const std::string& type, int tier, const GameDa
     for (size_t start = 0; start < lines.size();) {
         ParsedStat stat;
         stat.type = type;
+        stat.affix = affix;
         stat.tier = tier;
         std::string joined;
         size_t used = 0;
@@ -278,12 +296,13 @@ std::string StripTypeTags(Lines& lines) {
 }
 
 // { Fractured Suffix Modifier "of the Ice" (Tier: 2) — Elemental, Cold }
-std::string ParseModHeader(const std::string& line, int& tier) {
+std::string ParseModHeader(const std::string& line, char& affix, int& tier) {
     std::string head = line.substr(1, line.size() - 2);
     head = Trim(std::string_view(head).substr(0, head.find(kEmDash)));
     tier = 0;
     if (const size_t at = head.find("(Tier: "); at != std::string::npos) tier = std::atoi(head.c_str() + at + 7);
     const std::string kind = Trim(std::string_view(head).substr(0, (std::min)(head.find('"'), head.find('('))));
+    affix = kind.find("Prefix") != std::string::npos ? 'P' : kind.find("Suffix") != std::string::npos ? 'S' : '\0';
     if (kind.starts_with("Fractured")) return "fractured";
     if (kind.starts_with("Desecrated")) return "desecrated";
     if (kind.starts_with("Crafted")) return "crafted";
@@ -298,28 +317,29 @@ bool ParseModSection(const Lines& section, const GameData& data, Item& item) {
     const std::string plain = item.category == "Relic" ? "sanctum" : "explicit";
     if (std::any_of(section.begin(), section.end(), IsModHeader)) {
         for (size_t i = 0; i < section.size();) {
+            char affix = 0;
             int tier = 0;
             std::string type = plain;
             if (IsModHeader(section[i])) {
-                type = ParseModHeader(section[i++], tier);
+                type = ParseModHeader(section[i++], affix, tier);
                 if (type == "explicit") type = plain;
             }
             Lines lines;
             while (i < section.size() && !IsModHeader(section[i])) lines.push_back(section[i++]);
             const std::string tagged = StripTypeTags(lines);
             if (type == plain && !tagged.empty()) type = tagged;
-            ParseStatLines(std::move(lines), type, tier, data, item);
+            ParseStatLines(std::move(lines), type, affix, tier, data, item);
         }
         return true;
     }
     if (section.front().starts_with("Grants Skill: ")) {
-        ParseStatLines(section, "skill", 0, data, item);
+        ParseStatLines(section, "skill", 0, 0, data, item);
         return true;
     }
     Lines lines = section;
     const std::string type = StripTypeTags(lines);
     if (type.empty()) return false;
-    ParseStatLines(std::move(lines), type, 0, data, item);
+    ParseStatLines(std::move(lines), type, 0, 0, data, item);
     return true;
 }
 

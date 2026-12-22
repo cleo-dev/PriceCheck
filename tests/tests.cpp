@@ -81,6 +81,10 @@ static void TestParser() {
     for (const ParsedStat& s : armour.stats) reduced |= s.hasValue && Near(s.value, -48);
     CHECK(reduced && armour.armour == 3075);
 
+    CHECK(bow.stats[0].affix == 'P');
+    const Item spark = Parse("UniqueItem");   // 56(50-70), 40, +26(20-30), +5, 40
+    CHECK(spark.stats[0].roll == 30 && spark.stats[1].roll == -1 && spark.stats[2].roll == 60 && spark.stats[0].affix == 0);
+
     const Item gem = Parse("UncutSkillGem");
     CHECK(gem.rarity == Rarity::Currency && gem.base == "Uncut Skill Gem (Level 19)" && !gem.tradeTag.empty());
     const Item meta = Parse("MetaSkillGem");
@@ -101,34 +105,64 @@ static void TestParser() {
 static void TestQuery() {
     CHECK(Near(WorseBy(100, 10, false, false), 90) && Near(WorseBy(-48, 10, false, false), -53));
     CHECK(Near(WorseBy(2.0, 10, false, true), 1.8) && Near(WorseBy(10, 10, true, false), 11));
-    CHECK(Near(WorseBy(1, 10, false, false), 1) && Near(WorseBy(2, 10, false, false), 2) && Near(WorseBy(7, 10, false, false), 6));
+    CHECK(Near(WorseBy(1, 10, false, false), 1) && Near(WorseBy(2, 10, false, false), 2) && Near(WorseBy(7, 10, false, false), 6) &&
+          Near(WorseBy(3, 20, false, false), 2));
     CHECK(Near(WorseBy(5, 10, false, false), 4) && Near(WorseBy(5, 10, true, false), 6) && Near(WorseBy(5, 0, true, false), 5));
 
+    const auto search = [](const Item& item, Profile profile, std::vector<Filter>& filters, SearchOptions& options) {
+        filters = BuildFilters(item);
+        ApplyProfile(item, profile, 10, filters, options);
+        return json::parse(BuildQuery(item, filters, options))["query"];
+    };
+    std::vector<Filter> filters;
+    SearchOptions options;
+
     const Item ring = Parse("RareWithImplicit");
-    std::vector<Filter> filters = BuildFilters(ring, 10);
-    SearchOptions options = DefaultOptions(ring, filters, "securable");
+    json q = search(ring, Profile::Quick, filters, options);
+    CHECK(DefaultProfile(ring) == Profile::Quick);
     CHECK(EnabledStats(filters) == 5 && options.statsNeeded == 3 && !options.useBase && options.excludeCorrupted);
-    json q = json::parse(BuildQuery(ring, filters, options));
-    CHECK(q["query"]["stats"][0]["type"] == "count" && q["query"]["stats"][0]["value"]["min"] == 3);
-    CHECK(q["query"]["stats"][0]["filters"].size() == 5);
-    CHECK(q["query"]["filters"]["type_filters"]["filters"]["category"]["option"] == "accessory.ring");
-    CHECK(!q["query"].contains("type"));
-    options.useBase = true;
-    options.statsNeeded = 5;
-    q = json::parse(BuildQuery(ring, filters, options));
-    CHECK(q["query"]["type"] == "Prismatic Ring" && q["query"]["stats"][0]["type"] == "and");
+    CHECK(q["stats"][0]["type"] == "count" && q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"].size() == 5);
+    CHECK(q["filters"]["type_filters"]["filters"]["category"]["option"] == "accessory.ring" && !q.contains("type"));
+    CHECK(q["filters"]["type_filters"]["filters"]["rarity"]["option"] == "nonunique" && !q["filters"].contains("trade_filters"));
+
+    q = search(ring, Profile::Exact, filters, options);
+    CHECK(q["type"] == "Prismatic Ring" && q["stats"][0]["type"] == "and" && q["stats"][0]["filters"].size() == 6);
+    CHECK(q["stats"][0]["filters"][0]["value"]["min"] == 8);
+    q = search(ring, Profile::Broad, filters, options);
+    CHECK(q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"][0]["value"]["min"] == 114);   // 143 - 20%
+
+    options.currency = "exalted";
+    options.listedWithin = "1week";
+    q = search(ring, Profile::Base, filters, options);
+    CHECK(q["type"] == "Prismatic Ring" && q["stats"][0]["filters"].empty());
+    CHECK(q["filters"]["type_filters"]["filters"]["ilvl"]["min"] == 79 && q["filters"]["type_filters"]["filters"]["rarity"]["option"] == "rare");
+    CHECK(q["filters"]["trade_filters"]["filters"]["price"]["option"] == "exalted" &&
+          q["filters"]["trade_filters"]["filters"]["indexed"]["option"] == "1week");
+    options = SearchOptions();
 
     const Item bow = Parse("FracturedItem");   // damage is searched as DPS, not as its local modifiers
-    filters = BuildFilters(bow, 10);
-    q = json::parse(BuildQuery(bow, filters, DefaultOptions(bow, filters, "any")));
-    CHECK(q["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"].get<double>() > 500);
-    for (const Filter& f : filters) CHECK(!(f.enabled && f.text.find("increased Physical Damage") != std::string::npos));
+    q = search(bow, Profile::Quick, filters, options);
+    CHECK(q["filters"]["equipment_filters"]["filters"]["pdps"]["min"].get<double>() > 500);
+    for (const Filter& f : filters)
+        if (f.text.find("increased Physical Damage") != std::string::npos) CHECK(!f.enabled && f.minor);
 
     const Item unique = Parse("UniqueItem");
-    filters = BuildFilters(unique, 10);
-    q = json::parse(BuildQuery(unique, filters, DefaultOptions(unique, filters, "any")));
-    CHECK(q["query"]["name"] == "The Eternal Spark" && q["query"]["type"] == "Crystal Focus");
-    CHECK(q["query"]["stats"][0]["filters"].empty());
+    q = search(unique, Profile::Quick, filters, options);
+    CHECK(q["name"] == "The Eternal Spark" && q["type"] == "Crystal Focus" && q["stats"][0]["filters"].empty());
+    q = search(unique, Profile::Broad, filters, options);   // the two modifiers that have a range
+    CHECK(q["stats"][0]["type"] == "and" && q["stats"][0]["filters"].size() == 2);
+    CHECK(!HasProfile(unique, Profile::Base));
+
+    const Item crown = Parse("NormalItem");
+    CHECK(DefaultProfile(crown) == Profile::Base && !HasProfile(crown, Profile::Exact));
+    q = search(crown, Profile::Base, filters, options);
+    CHECK(q["filters"]["type_filters"]["filters"]["rarity"]["option"] == "normal" && !q["filters"].contains("equipment_filters"));
+
+    const Item wand = Parse("WandRareItem");   // "reduced Attribute Requirements": lower is better
+    q = search(wand, Profile::Quick, filters, options);
+    bool upper = false;
+    for (const Filter& f : filters) upper |= f.lowIsBest && f.maximum == -18.0 && !f.minimum;
+    CHECK(upper);
 }
 
 static void TestLimiter() {
@@ -152,9 +186,10 @@ static void TestLimiter() {
 static void TestAnswers() {
     std::vector<Listing> listings;
     CHECK(ParseListings(R"({"result":[null,{"listing":{"indexed":"2026-12-20T16:17:31Z","fee":100,"price":{"amount":1.5,
-        "currency":"divine"},"account":{"name":"A#1","online":{"league":"X"}}},"item":{"ilvl":80,"corrupted":true}},
+        "currency":"divine"},"account":{"name":"A#1","online":{"league":"X"}}},"item":{"ilvl":80,"corrupted":true,
+        "properties":[{"name":"[Bow]","values":[]},{"name":"[Quality]","values":[["+16%",1]]}]}},
         {"listing":{"price":null},"item":{}}]})", listings));
-    CHECK(listings.size() == 1 && Near(listings[0].amount, 1.5) && listings[0].instant && listings[0].online && listings[0].corrupted);
+    CHECK(listings.size() == 1 && Near(listings[0].amount, 1.5) && listings[0].instant && listings[0].online && listings[0].corrupted && listings[0].quality == 16);
     CHECK(!ParseListings("<html>", listings));
     CHECK(UrlEncode("Rise of X's") == "Rise%20of%20X%27s");
 }
@@ -163,8 +198,10 @@ static void TestLive() {
     TradeService service(g_repo / "Plugins" / "PriceCheck" / "data");
     for (const char* name : { "RareWithImplicit", "FracturedItem", "UniqueItem", "MagicItem", "RareMap", "WandRareItem" }) {
         const Item item = Parse(name);
-        std::vector<Filter> filters = BuildFilters(item, 10);
-        const SearchOptions options = DefaultOptions(item, filters, "any");
+        std::vector<Filter> filters = BuildFilters(item);
+        SearchOptions options;
+        options.status = "any";
+        ApplyProfile(item, DefaultProfile(item), 10, filters, options);
         service.Search("", BuildQuery(item, filters, options));
         SearchState state;
         do { Sleep(50); state = service.State(); } while (state.status == SearchStatus::Searching);

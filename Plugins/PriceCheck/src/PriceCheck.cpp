@@ -16,6 +16,7 @@
 #include "ItemParser.h"
 #include "TradeQuery.h"
 #include "TradeService.h"
+#include "Widgets.h"
 
 #include <shellapi.h>
 
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,14 @@ namespace {
 constexpr const char* kStatusIds[] = { "securable", "available", "online", "any" };
 constexpr const char* kStatusKeys[] = { I18n::Key("status_securable"), I18n::Key("status_available"),
                                         I18n::Key("status_online"), I18n::Key("status_any") };
+
+constexpr const char* kCurrencyIds[] = { "", "exalted_divine", "exalted", "divine", "chaos" };
+constexpr const char* kCurrencyKeys[] = { I18n::Key("currency_any"), I18n::Key("currency_exalted_divine"),
+                                          I18n::Key("currency_exalted"), I18n::Key("currency_divine"), I18n::Key("currency_chaos") };
+constexpr const char* kTimeIds[] = { "", "1hour", "12hours", "1day", "3days", "1week", "2weeks", "1month" };
+constexpr const char* kTimeKeys[] = { I18n::Key("time_any"), I18n::Key("time_1hour"), I18n::Key("time_12hours"),
+                                      I18n::Key("time_1day"), I18n::Key("time_3days"), I18n::Key("time_1week"),
+                                      I18n::Key("time_2weeks"), I18n::Key("time_1month") };
 
 std::string Num(const char* format, double value) {
     char buffer[64];
@@ -67,6 +77,16 @@ ImVec4 RarityColor(Rarity rarity) {
     case Rarity::Currency: return ImVec4(0.78f, 0.71f, 0.53f, 1.0f);
     case Rarity::Gem:      return ImVec4(0.25f, 0.76f, 0.70f, 1.0f);
     default:               return ImVec4(0.88f, 0.88f, 0.88f, 1.0f);
+    }
+}
+
+const char* RarityText(Rarity rarity) {
+    switch (rarity) {
+    case Rarity::Normal: return I18n::Tr("rarity_normal");
+    case Rarity::Magic:  return I18n::Tr("rarity_magic");
+    case Rarity::Rare:   return I18n::Tr("rarity_rare");
+    case Rarity::Unique: return I18n::Tr("rarity_unique");
+    default:             return "";
     }
 }
 
@@ -111,6 +131,7 @@ struct Settings {
     bool alt = true, ctrl = false, shift = false;
     std::string league;                // empty: the current softcore league
     int  status = 0;                   // index of kStatusIds
+    int  currency = 0;                 // index of kCurrencyIds
     int  percentBelow = 10;
     bool searchAtOnce = true;
     float opacity = 0.95f;
@@ -181,14 +202,17 @@ public:
         {
             const char* league = I18n::Tr("settings_league");
             const char* status = I18n::Tr("settings_status");
+            const char* currency = I18n::Tr("settings_currency");
             const char* margin = I18n::Tr("settings_margin");
             const char* opacity = I18n::Tr("settings_opacity");
-            const LabelColumn col({ league, status, margin, opacity });
+            const LabelColumn col({ league, status, currency, margin, opacity });
             col.Row(league);
             changed |= LeagueCombo();
             Tip(I18n::Tr("settings_league_tip"));
             col.Row(status);
-            changed |= StatusCombo("##status", m_settings.status);
+            changed |= KeyCombo("##status", m_settings.status, kStatusKeys);
+            col.Row(currency);
+            changed |= KeyCombo("##currency", m_settings.currency, kCurrencyKeys);
             changed |= SliderIntRow(col, margin, "##margin", &m_settings.percentBelow, 0, 50, "%d%%",
                                     I18n::Tr("settings_margin_tip"));
             changed |= SliderFloatRow(col, opacity, "##opacity", &m_settings.opacity, 0.5f, 1.0f, "%.2f");
@@ -212,7 +236,8 @@ public:
         std::ofstream file(folder / "settings.json", std::ios::binary | std::ios::trunc);
         file << json{ { "key", m_settings.key }, { "alt", m_settings.alt }, { "ctrl", m_settings.ctrl },
                       { "shift", m_settings.shift }, { "league", m_settings.league },
-                      { "status", kStatusIds[m_settings.status] }, { "percentBelow", m_settings.percentBelow },
+                      { "status", kStatusIds[m_settings.status] },
+                      { "currency", kCurrencyIds[m_settings.currency] }, { "percentBelow", m_settings.percentBelow },
                       { "searchAtOnce", m_settings.searchAtOnce }, { "opacity", m_settings.opacity } }.dump(2);
     }
 
@@ -248,6 +273,9 @@ private:
             const std::string status = j.value("status", std::string(kStatusIds[0]));
             for (int i = 0; i < IM_ARRAYSIZE(kStatusIds); ++i)
                 if (status == kStatusIds[i]) s.status = i;
+            const std::string currency = j.value("currency", std::string());
+            for (int i = 0; i < IM_ARRAYSIZE(kCurrencyIds); ++i)
+                if (currency == kCurrencyIds[i]) s.currency = i;
             m_settings = s;
         } catch (const json::exception& e) {
             ctx()->Log.Warn((std::string("PriceCheck: settings.json ignored: ") + e.what()).c_str());
@@ -271,10 +299,11 @@ private:
         return changed;
     }
 
-    static bool StatusCombo(const char* id, int& status) {
-        const char* names[IM_ARRAYSIZE(kStatusKeys)];
-        for (int i = 0; i < IM_ARRAYSIZE(kStatusKeys); ++i) names[i] = I18n::Tr(kStatusKeys[i]);
-        return PluginUi::Combo(id, status, names, IM_ARRAYSIZE(names));
+    template <int N>
+    static bool KeyCombo(const char* id, int& index, const char* const (&keys)[N]) {
+        const char* names[N];
+        for (int i = 0; i < N; ++i) names[i] = I18n::Tr(keys[i]);
+        return PluginUi::Combo(id, index, names, N);
     }
 
     // ---- The checked item --------------------------------------------------------------------
@@ -295,9 +324,15 @@ private:
         if (!data) { m_problem = I18n::Key("problem_no_data"); return; }
         if (!ParseItem(text, *data, m_item)) { m_problem = I18n::Key("problem_not_understood"); return; }
 
-        m_filters = BuildFilters(m_item, m_settings.percentBelow);
-        m_options = DefaultOptions(m_item, m_filters, kStatusIds[m_settings.status]);
+        m_filters = BuildFilters(m_item);
+        m_options = SearchOptions();
+        m_profile = DefaultProfile(m_item);
+        ApplyProfile(m_item, m_profile, m_settings.percentBelow, m_filters, m_options);
         m_status = m_settings.status;
+        m_currency = m_settings.currency;
+        m_time = 0;
+        m_changed = false;
+        m_showMinor = false;
         // What the host prices by name needs no search.
         if (m_settings.searchAtOnce && !HasListedPrice()) Search();
     }
@@ -306,9 +341,17 @@ private:
         return m_item.rarity == Rarity::Currency || !m_item.tradeTag.empty();
     }
 
+    std::string Query() const {
+        SearchOptions options = m_options;
+        options.status = kStatusIds[m_status];
+        options.currency = kCurrencyIds[m_currency];
+        options.listedWithin = kTimeIds[m_time];
+        return BuildQuery(m_item, m_filters, options);
+    }
+
     void Search() {
-        m_options.status = kStatusIds[m_status];
-        m_service->Search(m_settings.league, BuildQuery(m_item, m_filters, m_options));
+        m_changed = false;
+        m_service->Search(m_settings.league, Query());
     }
 
     void OpenInBrowser(const SearchState& state) const {
@@ -318,7 +361,7 @@ private:
             league = leagues.empty() ? "Standard" : leagues.front();
         }
         std::string url = "https://www.pathofexile.com/trade2/search/poe2/" + UrlEncode(league);
-        url += state.queryId.empty() ? "?q=" + UrlEncode(BuildQuery(m_item, m_filters, m_options))
+        url += state.queryId.empty() || m_changed ? "?q=" + UrlEncode(Query())
                                      : "/" + UrlEncode(state.queryId);
         ShellExecuteW(nullptr, L"open", std::wstring(url.begin(), url.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
@@ -347,178 +390,385 @@ private:
 
     // ---- The window --------------------------------------------------------------------------
 
+    struct Area {
+        ImVec2 low, high;
+        bool Has(ImVec2 p) const { return p.x >= low.x && p.y >= low.y && p.x < high.x && p.y < high.y; }
+    };
+
+    static Area WindowArea() {
+        const ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
+        return { pos, ImVec2(pos.x + size.x, pos.y + size.y) };
+    }
+
     bool ClickedOutside() {
         const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         const bool clicked = down && !m_mouseWasDown;
         m_mouseWasDown = down;
         if (!clicked || m_place || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return false;
         const ImVec2 mouse = ImGui::GetIO().MousePos;
-        return mouse.x < m_min.x || mouse.y < m_min.y || mouse.x >= m_max.x || mouse.y >= m_max.y;
+        return !m_window.Has(mouse) && !m_bounds.Has(mouse);
     }
 
     void DrawWindow() {
+        const Widgets::Theme theme(m_settings.opacity);
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
         const float em = ImGui::GetFontSize();
-        const float width = (std::min)(em * 34.0f, screen.x);
+        const float width = (std::min)(em * 27.0f, screen.x);
         if (m_place) {
             // Beside the cursor, on the side with more room, so the item stays visible.
             const ImVec2 mouse = ImGui::GetIO().MousePos;
-            const float x = mouse.x > screen.x * 0.5f ? mouse.x - width - em * 3.0f : mouse.x + em * 3.0f;
-            ImGui::SetNextWindowPos(ImVec2(std::clamp(x, 0.0f, (std::max)(0.0f, screen.x - width)),
+            const float all = width + em * kBoundsWidth;
+            const float x = mouse.x > screen.x * 0.5f ? mouse.x - all - em * 3.0f : mouse.x + em * 3.0f;
+            ImGui::SetNextWindowPos(ImVec2(std::clamp(x, 0.0f, (std::max)(0.0f, screen.x - all)),
                                            std::clamp(mouse.y - em * 8.0f, 0.0f, screen.y * 0.5f)));
             m_place = false;
         }
-        ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, screen.y * 0.95f));
-        ImGui::SetNextWindowBgAlpha(m_settings.opacity);
-        const std::string title = std::string(I18n::Tr("window_title")) + "###priceCheck";
-        if (ImGui::Begin(title.c_str(), &m_open,
-                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
-            if (m_problem) {
-                ImGui::PushTextWrapPos(0.0f);
-                Show(I18n::Tr(m_problem));
-                if (!m_service->DataError().empty()) Show(I18n::TrF("error_data", { { "detail", m_service->DataError() } }));
-                ImGui::PopTextWrapPos();
-            } else {
-                const SearchState state = m_service->State();
-                DrawHeader();
-                DrawEstimate(state);
-                ImGui::Separator();
-                DrawFilters();
-                DrawActions(state);
-                DrawResults(state);
-            }
+        ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, screen.y * 0.98f));
+        const SearchState state = m_service->State();
+        m_rows.clear();
+        ImGui::Begin("###priceCheck", nullptr,
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+        DrawTitle(state);
+        if (m_problem) {
+            ImGui::PushTextWrapPos(0.0f);
+            Show(I18n::Tr(m_problem));
+            if (!m_service->DataError().empty()) Show(I18n::TrF("error_data", { { "detail", m_service->DataError() } }));
+            ImGui::PopTextWrapPos();
+        } else {
+            DrawItem();
+            DrawValue(state);
+            DrawResults(state);
         }
         // Results make the window taller: keep it on the screen.
-        const ImVec2 pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
-        if (pos.y > 0.0f && pos.y + size.y > screen.y) ImGui::SetWindowPos(ImVec2(pos.x, (std::max)(0.0f, screen.y - size.y)));
-        m_min = pos;
-        m_max = ImVec2(pos.x + size.x, pos.y + size.y);
+        m_window = WindowArea();
+        const float height = m_window.high.y - m_window.low.y;
+        if (m_window.low.y > 0.0f && m_window.high.y > screen.y)
+            ImGui::SetWindowPos(ImVec2(m_window.low.x, (std::max)(0.0f, screen.y - height)));
         ImGui::End();
+        DrawBounds();
     }
 
-    void DrawHeader() {
-        ImGui::PushStyleColor(ImGuiCol_Text, RarityColor(m_item.rarity));
-        Show(m_item.name);
-        if (m_item.base != m_item.name) Show(m_item.base);
-        ImGui::PopStyleColor();
-        if (!m_item.known) ImGui::TextDisabled("%s", I18n::Tr("item_unknown"));
-
-        if (!HasListedPrice() && m_item.rarity != Rarity::Unique && m_item.rarity != Rarity::Gem) return;
-        if (!m_hostPriceRead && ctx()->Prices.GetStatus().loaded) {
-            m_hostPriceRead = true;
-            const bool named = m_item.rarity == Rarity::Unique && m_item.identified;
-            m_hostPrice = ctx()->Prices.LookupPrice(named ? m_item.name : m_item.base);
-        }
-        if (!m_hostPriceRead) {
-            ImGui::TextDisabled("%s", I18n::Tr("host_price_loading"));
-        } else if (!m_hostPrice.found) {
-            ImGui::TextDisabled("%s", I18n::Tr("host_price_none"));
-        } else {
-            Show(I18n::TrF("host_price", { { "price", PriceText(m_hostPrice.chaos) } }));
-            if (m_item.stack > 1) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", I18n::TrF("host_price_stack",
-                    { { "count", Num("%.0f", m_item.stack) },
-                      { "price", PriceText(static_cast<double>(m_hostPrice.chaos) * m_item.stack) } }).c_str());
-            }
-        }
+    void DrawTitle(const SearchState& state) {
+        std::string league = !state.league.empty() ? state.league : m_settings.league;
+        if (league.empty())
+            if (const auto leagues = m_service->Leagues(); !leagues.empty()) league = leagues.front();
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const float width = ImGui::GetContentRegionAvail().x;
+        Widgets::Centered(std::string(I18n::Tr("window_title")) + (league.empty() ? "" : " (" + league + ")"), Widgets::kDim);
+        const ImVec2 next = ImGui::GetCursorScreenPos();
+        ImGui::SetCursorScreenPos(ImVec2(pos.x + width - ImGui::GetFontSize(), pos.y));
+        if (Widgets::CloseButton()) m_open = false;
+        ImGui::SetCursorScreenPos(next);
     }
 
-    // The median of the cheapest listings: a single bait price does not move it.
-    void DrawEstimate(const SearchState& state) {
-        if (state.status != SearchStatus::Done || state.listings.empty()) return;
-        std::vector<double> prices;
-        for (const Listing& l : state.listings)
-            if (const double unit = ChaosValue(l.currency); unit > 0.0) prices.push_back(l.amount * unit);
-        if (prices.empty()) return;
-        std::sort(prices.begin(), prices.end());
-        const size_t half = prices.size() / 2;
-        const double median = prices.size() % 2 ? prices[half] : (prices[half - 1] + prices[half]) / 2.0;
-        const std::string price = PriceText(median);
-        if (price.empty()) return;
-        ImGui::TextColored(ImVec4(0.45f, 0.90f, 0.45f, 1.0f), "%s", I18n::TrF("estimate", { { "price", price } }).c_str());
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", I18n::TrF("estimate_source", { { "count", Num("%.0f", static_cast<double>(prices.size())) } }).c_str());
-    }
-
-    void DrawFilters() {
+    // The item as the game shows it. A click on a line takes it into the search or out of it.
+    void DrawItem() {
+        using namespace Widgets;
+        BeginCard("##item");
         const float em = ImGui::GetFontSize();
-        if (!m_filters.empty() && ImGui::BeginTable("##filters", 3, ImGuiTableFlags_SizingFixedFit)) {
-            ImGui::TableSetupColumn("##on");
-            ImGui::TableSetupColumn("##text", ImGuiTableColumnFlags_WidthStretch);
-            ImGui::TableSetupColumn("##limit", ImGuiTableColumnFlags_WidthFixed, em * 6.0f);
-            for (size_t i = 0; i < m_filters.size(); ++i) {
-                Filter& f = m_filters[i];
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::BeginDisabled(f.id.empty());
-                if (ImGui::Checkbox("##on", &f.enabled) && f.kind == Filter::Kind::Stat)
-                    m_options.statsNeeded = DefaultOptions(m_item, m_filters, m_options.status).statsNeeded;
-                ImGui::EndDisabled();
-                ImGui::TableNextColumn();
-                ImGui::PushTextWrapPos(0.0f);
-                if (f.kind == Filter::Kind::Property) {
-                    Show(std::string(PropertyText(f.text)) + ": " + Short(f.value));
-                } else {
-                    if (f.id.empty()) ImGui::TextDisabled("%s", f.text.c_str());
-                    else Show(f.text);
-                    std::string note = TypeText(f.type);
-                    if (f.tier > 0) note += (note.empty() ? "T" : " T") + std::to_string(f.tier);
-                    if (f.id.empty()) note = I18n::Tr("stat_not_searchable");
-                    if (!note.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", note.c_str()); }
-                }
-                ImGui::PopTextWrapPos();
-                ImGui::TableNextColumn();
-                if (f.hasValue && !f.id.empty()) {
-                    // Dragged, not typed: typed keys would also reach the game.
-                    float limit = static_cast<float>(f.limit);
-                    const std::string format = std::string(f.upperBound ? I18n::Tr("limit_max") : I18n::Tr("limit_min")) +
-                                               (f.decimals ? " %.2f" : " %.0f");
-                    ImGui::BeginDisabled(!f.enabled);
-                    ImGui::SetNextItemWidth(-FLT_MIN);
-                    const float speed = (std::max)(f.decimals ? 0.01f : 0.2f, static_cast<float>(std::fabs(f.value)) * 0.005f);
-                    if (ImGui::DragFloat("##limit", &limit, speed, 0.0f, 0.0f, format.c_str(), ImGuiSliderFlags_NoInput))
-                        f.limit = f.decimals ? std::round(limit * 100.0f) / 100.0 : std::round(limit);
-                    ImGui::EndDisabled();
-                }
-                ImGui::PopID();
+        const float left = ImGui::GetCursorScreenPos().x, width = ImGui::GetContentRegionAvail().x;
+        const float center = left + width * 0.5f, inner = width - em * 7.4f;
+
+        const bool anyBase = CanSearchCategory(m_item);
+        const std::string base = m_item.base != m_item.name ? m_item.base : std::string();
+        if (Plate(m_item.name, base, ImGui::GetColorU32(RarityColor(m_item.rarity)), m_options.useBase, anyBase)) {
+            m_options.useBase = !m_options.useBase;
+            m_changed = true;
+        }
+        if (anyBase) PluginUi::Tip(I18n::Tr("only_base_tip"));
+        if (!m_item.known) Centered(I18n::Tr("item_unknown"), kWarn, 0.9f);
+
+        if (m_item.rarity >= Rarity::Normal && m_item.rarity <= Rarity::Unique) {
+            const bool choice = m_item.rarity == Rarity::Magic || m_item.rarity == Rarity::Rare;
+            if (Line("##rarity", { { std::string(I18n::Tr("item_rarity")) + ": ", kDim },
+                                   { RarityText(m_item.rarity), ImGui::GetColorU32(RarityColor(m_item.rarity)) } },
+                     center, width, !choice || m_options.exactRarity, choice)) {
+                m_options.exactRarity = !m_options.exactRarity;
+                m_changed = true;
             }
-            ImGui::EndTable();
+            if (choice) PluginUi::Tip(I18n::Tr("item_rarity_tip"));
+        }
+        if (m_item.stack > 1) Centered(I18n::TrF("item_stack", { { "count", Num("%.0f", m_item.stack) } }), kDim);
+
+        int minor = 0;
+        int group = 0;   // 0 properties, 1 what the base brings, 2 the modifiers
+        for (size_t i = 0; i < m_filters.size(); ++i) {
+            Filter& f = m_filters[i];
+            if (f.minor) ++minor;
+            if (f.minor && !m_showMinor && !f.enabled) continue;
+            const bool property = f.kind == Filter::Kind::Property;
+            const int now = property ? 0 : f.type == "implicit" || f.type == "enchant" || f.type == "rune" || f.type == "skill" ? 1 : 2;
+            if (now != group) { Rule(); group = now; }
+            ImGui::PushID(static_cast<int>(i));
+            const float top = ImGui::GetCursorScreenPos().y;
+            const std::vector<Span> spans = property
+                ? std::vector<Span>{ { std::string(PropertyText(f.text)) + ": ", kDim }, { Short(f.value), kText } }
+                : std::vector<Span>{ { f.text, f.id.empty() ? kFaint : f.type == "enchant" || f.type == "rune" ? kRune : kMod } };
+            if (Line("##line", spans, center, property ? width : inner, f.enabled, !f.id.empty())) Toggle(f, !f.enabled);
+            if (f.id.empty()) PluginUi::Tip(I18n::Tr("stat_not_searchable"));
+            else if (f.roll >= 0) PluginUi::Tip(I18n::TrF("stat_roll", { { "percent", std::to_string(f.roll) + "%" } }).c_str());
+            const float bottom = ImGui::GetItemRectMax().y;
+            if (!property) DrawNotes(f, left, width, top);
+            if (!f.id.empty()) m_rows.push_back({ i, top, bottom });
+            ImGui::PopID();
+        }
+        if (minor > 0) {
+            const std::string text = m_showMinor ? std::string(I18n::Tr("hide_minor"))
+                                                 : I18n::TrF("show_minor", { { "count", std::to_string(minor) } });
+            if (Line("##minor", { { text, kDim } }, center, width, false, true)) m_showMinor = !m_showMinor;
         }
 
+        if (m_item.rarity != Rarity::Currency) {
+            Rule();
+            if (m_item.corrupted) Centered(I18n::Tr("item_corrupted"), kBad);
+            else if (Line("##corrupted", { { I18n::Tr("item_not_corrupted"), kMod } }, center, width, m_options.excludeCorrupted, true)) {
+                m_options.excludeCorrupted = !m_options.excludeCorrupted;
+                m_changed = true;
+            }
+            if (!m_item.corrupted) PluginUi::Tip(I18n::Tr("item_not_corrupted_tip"));
+            if (m_item.mirrored) Centered(I18n::Tr("item_mirrored"), kDim);
+        }
+        DrawNeeded(center);
+        DrawProfiles();
+        EndCard();
+    }
+
+    // Tier (or roll) at the left edge, what kind of modifier it is at the right edge.
+    static void DrawNotes(const Filter& f, float left, float width, float top) {
+        using namespace Widgets;
+        constexpr float kSmall = 0.85f;
+        const float y = top + ImGui::GetFontSize() * (1.0f - kSmall) * 0.6f;
+        if (f.affix || f.tier > 0)
+            Draw(ImVec2(left, y), f.affix == 'P' ? kPrefix : f.affix == 'S' ? kSuffix : kDim,
+                 std::string(1, f.affix ? f.affix : 'T') + (f.tier > 0 ? std::to_string(f.tier) : ""), kSmall);
+        else if (f.roll >= 0)
+            Draw(ImVec2(left, y), kRoll, std::to_string(f.roll) + "%", kSmall);
+        const std::string_view type = TypeText(f.type);
+        if (!type.empty()) Draw(ImVec2(left + width - Measure(type, kSmall).x, y), kFaint, type, kSmall);
+    }
+
+    // "- at least 3 of 5 mods +"
+    void DrawNeeded(float center) {
         const int enabled = EnabledStats(m_filters);
-        if (enabled > 1) {
-            int needed = std::clamp(m_options.statsNeeded, 1, enabled);
-            ImGui::SetNextItemWidth(em * 10.0f);
-            const std::string format = I18n::TrF("stats_needed", { { "needed", std::to_string(needed) }, { "total", std::to_string(enabled) } });
-            if (ImGui::SliderInt("##needed", &needed, 1, enabled, format.c_str(), ImGuiSliderFlags_NoInput))
-                m_options.statsNeeded = needed;
-            PluginUi::Tip(I18n::Tr("stats_needed_tip"));
-        }
-        if (CanSearchCategory(m_item)) {
-            const std::string label = I18n::TrF("only_base", { { "base", m_item.base } });
-            PluginUi::Check(label.c_str(), "onlyBase", &m_options.useBase, I18n::Tr("only_base_tip"));
-        }
-        if (m_item.rarity != Rarity::Currency)
-            PluginUi::Check(I18n::Tr("exclude_corrupted"), "excludeCorrupted", &m_options.excludeCorrupted);
+        if (enabled < 2) return;
+        m_options.statsNeeded = std::clamp(m_options.statsNeeded, 1, enabled);
+        const std::string text = I18n::TrF("stats_needed", { { "needed", std::to_string(m_options.statsNeeded) },
+                                                             { "total", std::to_string(enabled) } });
+        const float em = ImGui::GetFontSize(), size = em * 1.3f, width = Widgets::Measure(text).x;
+        const float top = ImGui::GetCursorScreenPos().y + 2.0f;
+        const auto step = [&](const char* label, float x, int by) {
+            const int next = m_options.statsNeeded + by;
+            ImGui::SetCursorScreenPos(ImVec2(x, top));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+            ImGui::BeginDisabled(next < 1 || next > enabled);
+            if (ImGui::Button(label, ImVec2(size, size))) { m_options.statsNeeded = next; m_changed = true; }
+            ImGui::EndDisabled();
+            ImGui::PopStyleVar();
+        };
+        step("-", center - width * 0.5f - size - em * 0.6f, -1);
+        Widgets::Draw(ImVec2(center - width * 0.5f, top + (size - em) * 0.5f), Widgets::kText, text);
+        step("+", center + width * 0.5f + em * 0.6f, 1);
+        PluginUi::Tip(I18n::Tr("stats_needed_tip"));
     }
 
-    void DrawActions(const SearchState& state) {
+    void DrawProfiles() {
+        static constexpr struct { Profile profile; const char* label; const char* tip; } kProfiles[] = {
+            { Profile::Base, I18n::Key("profile_base"), I18n::Key("profile_base_tip") },
+            { Profile::Quick, I18n::Key("profile_quick"), I18n::Key("profile_quick_tip") },
+            { Profile::Exact, I18n::Key("profile_exact"), I18n::Key("profile_exact_tip") },
+            { Profile::Broad, I18n::Key("profile_broad"), I18n::Key("profile_broad_tip") },
+        };
+        std::vector<std::pair<size_t, std::string>> shown;
+        float total = 0.0f;
+        const float gap = ImGui::GetFontSize() * 0.9f;
+        for (size_t i = 0; i < std::size(kProfiles); ++i) {
+            if (!HasProfile(m_item, kProfiles[i].profile)) continue;
+            const int percent = ProfilePercent(m_item, kProfiles[i].profile, m_settings.percentBelow);
+            shown.emplace_back(i, std::string(I18n::Tr(kProfiles[i].label)) + (percent ? " (-" + std::to_string(percent) + "%)" : ""));
+            total += Widgets::RadioWidth(shown.back().second.c_str()) + (shown.size() > 1 ? gap : 0.0f);
+        }
+        if (shown.size() < 2) return;
+        ImGui::Dummy(ImVec2(0.0f, 1.0f));
+        const float start = ImGui::GetCursorPosX(), width = ImGui::GetContentRegionAvail().x;
+        const size_t perLine = total <= width ? shown.size() : 2;
+        for (size_t i = 0; i < shown.size(); ++i) {
+            const auto& entry = kProfiles[shown[i].first];
+            if (perLine == shown.size()) {
+                if (i) ImGui::SameLine(0.0f, gap);
+                else ImGui::SetCursorPosX(start + (width - total) * 0.5f);
+            } else {
+                if (i % perLine) ImGui::SameLine();
+                ImGui::SetCursorPosX(start + width * (i % perLine ? 0.54f : 0.08f));
+            }
+            ImGui::PushID(static_cast<int>(i));
+            if (Widgets::Radio("##profile", shown[i].second.c_str(), m_profile == entry.profile)) {
+                m_profile = entry.profile;
+                ApplyProfile(m_item, m_profile, m_settings.percentBelow, m_filters, m_options);
+                m_changed = true;
+                if (m_settings.searchAtOnce) Search();
+            }
+            PluginUi::Tip(I18n::Tr(entry.tip));
+            ImGui::PopID();
+        }
+    }
+
+    void Toggle(Filter& f, bool on) {
+        f.enabled = on;
+        m_changed = true;
+        if (f.kind != Filter::Kind::Stat) return;
+        const bool all = m_profile == Profile::Exact || m_item.rarity == Rarity::Unique;
+        m_options.statsNeeded = all ? EnabledStats(m_filters) : DefaultStatsNeeded(m_filters);
+    }
+
+    // The least and the most searched for, beside the item's lines.
+    void DrawBounds() {
+        m_bounds = {};
+        std::erase_if(m_rows, [&](const Row& r) {
+            return !m_filters[r.filter].hasValue || r.top < m_window.low.y || r.bottom > m_window.high.y;
+        });
+        if (!m_open || m_problem || m_rows.empty()) return;
+        const float em = ImGui::GetFontSize(), width = em * kBoundsWidth, pad = em * 0.4f;
+        const float x = m_window.high.x + width <= ImGui::GetIO().DisplaySize.x ? m_window.high.x + 2.0f : m_window.low.x - width - 2.0f;
+        const float top = m_rows.front().top - pad;
+        ImGui::SetNextWindowPos(ImVec2(x, top));
+        ImGui::SetNextWindowSize(ImVec2(width, m_rows.back().bottom + pad - top));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 0.0f));
+        ImGui::Begin("###priceCheckBounds", nullptr,
+                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+        m_bounds = WindowArea();
+        const float box = (width - pad * 3.0f) * 0.5f;
+        for (const Row& r : m_rows) {
+            Filter& f = m_filters[r.filter];
+            ImGui::PushID(static_cast<int>(r.filter));
+            const float y = r.top + (r.bottom - r.top - em) * 0.5f;
+            ImGui::SetCursorScreenPos(ImVec2(x + pad, y));
+            bool changed = Bound("##min", f.minimum, I18n::Tr("limit_min"), f, box);
+            ImGui::SetCursorScreenPos(ImVec2(x + pad * 2.0f + box, y));
+            changed |= Bound("##max", f.maximum, I18n::Tr("limit_max"), f, box);
+            if (changed && !f.enabled) Toggle(f, true);
+            m_changed |= changed;
+            ImGui::PopID();
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
+    }
+
+    // Dragged, not typed: typed keys would also reach the game. An empty box starts at the item's value.
+    static bool Bound(const char* id, std::optional<double>& bound, const char* empty, const Filter& f, float width) {
+        float value = static_cast<float>(bound.value_or(f.value));
+        const float speed = (std::max)(f.decimals ? 0.01f : 0.2f, static_cast<float>(std::fabs(f.value)) * 0.005f);
+        ImGui::SetNextItemWidth(width);
+        ImGui::PushStyleColor(ImGuiCol_Text, !bound ? Widgets::kFaint : f.enabled ? Widgets::kText : Widgets::kDim);
+        bool changed = ImGui::DragFloat(id, &value, speed, 0.0f, 0.0f, !bound ? empty : f.decimals ? "%.2f" : "%.0f", ImGuiSliderFlags_NoInput);
+        ImGui::PopStyleColor();
+        if (changed) bound = f.decimals ? std::round(value * 100.0f) / 100.0 : std::round(value);
+        if (bound && ImGui::IsItemClicked(ImGuiMouseButton_Right)) { bound.reset(); changed = true; }
+        PluginUi::Tip(I18n::Tr("limit_tip"));
+        return changed;
+    }
+
+    // ---- Prices ------------------------------------------------------------------------------
+
+    // The price known by name, and the median of the cheapest listings: a single bait price does
+    // not move that one.
+    void DrawValue(const SearchState& state) {
+        using namespace Widgets;
+        const bool named = HasListedPrice() || m_item.rarity == Rarity::Unique || m_item.rarity == Rarity::Gem;
+        if (named && !m_hostPriceRead && ctx()->Prices.GetStatus().loaded) {
+            m_hostPriceRead = true;
+            m_hostPrice = ctx()->Prices.LookupPrice(m_item.rarity == Rarity::Unique && m_item.identified ? m_item.name : m_item.base);
+        }
+        std::vector<double> prices;
+        if (state.status == SearchStatus::Done)
+            for (const Listing& l : state.listings)
+                if (const double unit = ChaosValue(l.currency); unit > 0.0) prices.push_back(l.amount * unit);
+        std::sort(prices.begin(), prices.end());
+        const bool estimated = !prices.empty() && !PriceText(prices.front()).empty();
+        if (!named && !estimated) return;
+
+        BeginCard("##value");
+        if (named) {
+            if (!m_hostPriceRead) Centered(I18n::Tr("host_price_loading"), kDim);
+            else if (!m_hostPrice.found) Centered(I18n::Tr("host_price_none"), kDim);
+            else {
+                Centered(PriceText(static_cast<double>(m_hostPrice.chaos) * m_item.stack), kText, 1.45f);
+                Centered(m_item.stack > 1 ? I18n::TrF("host_price_stack", { { "count", Num("%.0f", m_item.stack) },
+                                                                             { "price", PriceText(m_hostPrice.chaos) } })
+                                          : std::string("poe2scout"), kDim, 0.9f);
+            }
+        }
+        if (estimated) {
+            if (named) Rule();
+            const size_t half = prices.size() / 2;
+            const double median = prices.size() % 2 ? prices[half] : (prices[half - 1] + prices[half]) / 2.0;
+            Centered(I18n::Tr("estimate"), kDim, 0.9f);
+            Centered("~ " + PriceText(median), kText, 1.45f);
+            Centered(I18n::TrF("estimate_source", { { "count", Num("%.0f", static_cast<double>(prices.size())) },
+                                                    { "low", PriceText(prices.front()) }, { "high", PriceText(prices.back()) } }), kDim, 0.9f);
+        }
+        EndCard();
+    }
+
+    void DrawResults(const SearchState& state) {
         const float em = ImGui::GetFontSize();
-        ImGui::SetNextItemWidth(em * 13.0f);
-        StatusCombo("##listed", m_status);
-        ImGui::SameLine();
-
         const auto left = std::chrono::ceil<std::chrono::seconds>(state.retryAt - std::chrono::steady_clock::now()).count();
-        ImGui::BeginDisabled(state.status == SearchStatus::Searching || left > 0);
-        if (ImGui::Button(I18n::TrId("search"))) Search();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button(I18n::TrId("open_in_browser"))) OpenInBrowser(state);
+        const bool searching = state.status == SearchStatus::Searching;
 
-        if (state.status == SearchStatus::Searching) ImGui::TextDisabled("%s", I18n::Tr("searching"));
-        if (state.status != SearchStatus::Failed) return;
+        // "10/4764   Results from pathofexile.com/trade2   [Search]"
+        const float width = ImGui::GetContentRegionAvail().x, start = ImGui::GetCursorPosX();
+        const char* button = I18n::Tr("search");
+        const float buttonWidth = Widgets::Measure(button).x + em * 1.4f;
+        ImGui::AlignTextToFramePadding();
+        // The site stops counting at 10000.
+        const std::string count = state.status != SearchStatus::Done ? std::string("-") :
+            std::to_string(state.listings.size()) + "/" + std::to_string(state.total) + (state.total >= 10000 ? "+" : "");
+        ImGui::TextDisabled("%s", searching ? "..." : count.c_str());
+        const char* link = I18n::Tr("open_in_browser");
+        const ImVec2 linkSize = Widgets::Measure(link);
+        ImGui::SameLine();
+        ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX(), start + (width - linkSize.x) * 0.5f));
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##link", ImVec2(linkSize.x, ImGui::GetFrameHeight()))) OpenInBrowser(state);
+        const ImU32 linkColor = ImGui::IsItemHovered() ? Widgets::kText : Widgets::kDim;
+        const float textY = at.y + ImGui::GetStyle().FramePadding.y;
+        Widgets::Draw(ImVec2(at.x, textY), linkColor, link);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x, textY + em), ImVec2(at.x + linkSize.x, textY + em), linkColor);
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(start + width - buttonWidth);
+        const bool wanted = m_changed || state.status == SearchStatus::Idle;   // the results are not of this search
+        ImGui::BeginDisabled(searching || left > 0);
+        if (wanted) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(104, 82, 42, 255));
+        if (ImGui::Button(I18n::TrId("search"), ImVec2(buttonWidth, 0.0f))) Search();
+        if (wanted) ImGui::PopStyleColor();
+        ImGui::EndDisabled();
+
+        const float combo = (width - ImGui::GetStyle().ItemSpacing.x * 2.0f) / 3.0f;
+        ImGui::SetNextItemWidth(combo);
+        bool changed = KeyCombo("##currency", m_currency, kCurrencyKeys);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(combo);
+        changed |= KeyCombo("##status", m_status, kStatusKeys);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(combo);
+        changed |= KeyCombo("##time", m_time, kTimeKeys);
+        if (changed) {
+            m_changed = true;
+            if (state.status != SearchStatus::Idle && left <= 0) Search();
+        }
+
+        if (state.status == SearchStatus::Failed) DrawError(state, left);
+        if (state.status != SearchStatus::Done) return;
+        if (state.listings.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            Show(I18n::Tr("no_results"));
+            ImGui::PopTextWrapPos();
+            return;
+        }
+        DrawListings(state);
+    }
+
+    static void DrawError(const SearchState& state, long long left) {
         const char* text = "";
         switch (state.error) {
         case SearchError::Network:     text = I18n::Tr("error_network"); break;
@@ -529,7 +779,7 @@ private:
         default:                       text = I18n::Tr("error_server"); break;
         }
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.60f, 0.35f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, Widgets::kWarn);
         Show(text);
         if (left > 0) Show(I18n::TrF("retry_in", { { "seconds", std::to_string(left) } }));
         ImGui::PopStyleColor();
@@ -537,61 +787,75 @@ private:
         ImGui::PopTextWrapPos();
     }
 
-    void DrawResults(const SearchState& state) {
-        if (state.status != SearchStatus::Done) return;
-        ImGui::Separator();
-        if (state.listings.empty()) {
-            ImGui::PushTextWrapPos(0.0f);
-            Show(I18n::Tr("no_results"));
-            ImGui::PopTextWrapPos();
-            return;
-        }
-        // The site stops counting at 10000.
-        Show(I18n::TrF("results", { { "count", std::to_string(state.total) + (state.total >= 10000 ? "+" : "") },
-                                    { "league", state.league } }));
-        if (!ImGui::BeginTable("##listings", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
-        ImGui::TableSetupColumn(I18n::TrId("column_price"), ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn(I18n::TrId("column_item_level"));
-        ImGui::TableSetupColumn(I18n::TrId("column_listed"));
-        ImGui::TableSetupColumn(I18n::TrId("column_seller"), ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableHeadersRow();
-        for (const Listing& l : state.listings) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            Show(Short(l.amount) + " " + l.currency);
-            if (l.currency != "divine" && l.currency != "exalted") {
-                const std::string same = PriceText(l.amount * ChaosValue(l.currency));
-                if (ChaosValue(l.currency) > 0.0 && !same.empty()) { ImGui::SameLine(); ImGui::TextDisabled("(%s)", same.c_str()); }
+    void DrawListings(const SearchState& state) {
+        const float em = ImGui::GetFontSize();
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(6.0f, 4.0f));
+        if (ImGui::BeginTable("##listings", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
+            ImGui::TableSetupColumn("price", ImGuiTableColumnFlags_WidthFixed, em * 8.2f);
+            ImGui::TableSetupColumn("ilvl", ImGuiTableColumnFlags_WidthFixed, em * 2.0f);
+            ImGui::TableSetupColumn("quality", ImGuiTableColumnFlags_WidthFixed, em * 2.0f);
+            ImGui::TableSetupColumn("seller", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("listed", ImGuiTableColumnFlags_WidthFixed, em * 3.6f);
+            const auto right = [](const std::string& text, ImU32 color) {
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (std::max)(0.0f, ImGui::GetContentRegionAvail().x - Widgets::Measure(text).x));
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(color), "%s", text.c_str());
+            };
+            ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+            ImGui::TableNextColumn(); right(I18n::Tr("column_price"), Widgets::kText);
+            ImGui::TableNextColumn(); right(I18n::Tr("column_item_level"), Widgets::kText);
+            ImGui::TableNextColumn(); right(I18n::Tr("column_quality"), Widgets::kText);
+            ImGui::TableNextColumn(); Show(I18n::Tr("column_seller"));
+            ImGui::TableNextColumn(); right(I18n::Tr("column_listed"), Widgets::kText);
+            for (const Listing& l : state.listings) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                const bool main = l.currency == "divine" || l.currency == "exalted";
+                std::string price = (l.stack > 1 ? std::to_string(l.stack) + " \xC3\x97 " : "") + Short(l.amount) + " " +
+                                    (l.currency == "divine" ? "div" : l.currency == "exalted" ? "ex" : l.currency);
+                const std::string same = main ? std::string() : PriceText(l.amount * ChaosValue(l.currency));
+                if (!same.empty() && ChaosValue(l.currency) > 0.0) {
+                    ImGui::TextDisabled("%s", same.c_str());
+                    ImGui::SameLine();
+                }
+                right(price, l.currency == "divine" ? IM_COL32(240, 212, 140, 255) : Widgets::kText);
+                ImGui::TableNextColumn(); right(l.itemLevel > 0 ? std::to_string(l.itemLevel) : "", Widgets::kDim);
+                ImGui::TableNextColumn(); right(std::to_string(l.quality) + "%", Widgets::kDim);
+                ImGui::TableNextColumn();
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(l.instant || l.online ? Widgets::kText : Widgets::kDim), "%s", l.account.c_str());
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s\n%s%s%s", l.account.c_str(),
+                                      l.instant ? I18n::Tr("listing_instant") : l.online ? I18n::Tr("listing_online") : I18n::Tr("listing_offline"),
+                                      l.corrupted ? "\n" : "", l.corrupted ? I18n::Tr("item_corrupted") : "");
+                ImGui::TableNextColumn(); right(Age(l.indexed), Widgets::kDim);
             }
-            if (l.stack > 1) { ImGui::SameLine(); ImGui::TextDisabled("x%d", l.stack); }
-            ImGui::TableNextColumn();
-            if (l.itemLevel > 0) Show(std::to_string(l.itemLevel));
-            ImGui::TableNextColumn();
-            Show(Age(l.indexed));
-            ImGui::TableNextColumn();
-            Show(l.account);
-            const char* note = l.instant ? I18n::Tr("listing_instant") : l.online ? I18n::Tr("listing_online") : I18n::Tr("listing_offline");
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", note);
+            ImGui::EndTable();
         }
-        ImGui::EndTable();
+        ImGui::PopStyleVar();
     }
+
+    static constexpr float kBoundsWidth = 8.4f;   // in font heights
 
     Settings m_settings;
     bool m_settingsLoaded = false;
     std::unique_ptr<TradeService> m_service;
     std::unique_ptr<ItemCopier> m_copier;
 
+    struct Row { size_t filter; float top, bottom; };
+
     bool m_open = false;
     bool m_place = false;                  // put the window beside the cursor on the next frame
     bool m_mouseWasDown = false;
-    ImVec2 m_min, m_max;                   // the window on the last frame
+    bool m_showMinor = false;
+    Area m_window{}, m_bounds{};           // the two windows on the last frame
+    std::vector<Row> m_rows;               // the item's lines on this frame, for the bounds beside them
     const char* m_problem = nullptr;       // text key: why there is no item to show
 
     Item m_item;
     std::vector<Filter> m_filters;
     SearchOptions m_options;
-    int m_status = 0;                      // index of kStatusIds, for this item
+    Profile m_profile = Profile::Quick;
+    int m_status = 0, m_currency = 0, m_time = 0;   // indexes of kStatusIds, kCurrencyIds, kTimeIds
+    bool m_changed = false;                // since the last search
     bool m_hostPriceRead = false;
     PluginSDK::PriceResult m_hostPrice;
     std::map<std::string, double> m_codeChaos;
@@ -604,6 +868,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 PSDK_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.0.1",
+    "1.1.0",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

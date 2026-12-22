@@ -11,7 +11,9 @@ enum class Rarity { None, Normal, Magic, Rare, Unique, Currency, Gem };
 struct ParsedStat {
     std::string text;                 // the line as copied, without roll ranges and tags
     std::string type;                 // "explicit", "implicit", "fractured", "rune", ...
+    char affix = 0;                   // 'P' prefix, 'S' suffix, 0 = neither or not stated
     int  tier = 0;                    // 0 = not stated
+    int  roll = -1;                   // 0 worst to 100 best within the modifier's range; -1 = no range
     const StatInfo* stat = nullptr;   // nullptr: the line is not in the stat table
     std::string tradeId;
     bool   hasValue = false;

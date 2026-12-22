@@ -107,6 +107,7 @@
     <ClInclude Include="src\HttpClient.h" />
     <ClInclude Include="src\TradeService.h" />
     <ClInclude Include="src\ItemCopier.h" />
+    <ClInclude Include="src\Widgets.h" />
     <ClInclude Include="src\lang_en.generated.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

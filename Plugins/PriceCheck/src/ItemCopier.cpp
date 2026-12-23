@@ -10,6 +10,10 @@ namespace {
 
 constexpr int kHotkeyId = 1;
 constexpr int kCloseId = 2;
+constexpr int kTypingId = 100;   // and the virtual key
+constexpr int kTypingKeys[] = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+                                VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_DECIMAL, VK_SUBTRACT, VK_OEM_PERIOD, VK_OEM_COMMA,
+                                VK_OEM_MINUS, 0xC2 /* the keypad's point on Brazilian keyboards */, VK_BACK, VK_DELETE, VK_TAB, VK_RETURN };
 constexpr size_t kMaxSaved = 64 * 1024 * 1024;
 
 using SavedClipboard = std::vector<std::pair<UINT, std::vector<char>>>;
@@ -126,6 +130,11 @@ std::optional<std::string> ItemCopier::TakeCopy() {
     return std::exchange(m_copy, std::nullopt);
 }
 
+std::vector<int> ItemCopier::TakeKeys() {
+    std::lock_guard lock(m_mutex);
+    return std::exchange(m_keys, {});
+}
+
 // Waits while answering window messages: a program that empties the clipboard waits for its owner,
 // which is this thread's window after a restore.
 bool ItemCopier::Pump(DWORD milliseconds, bool* hotkey) {
@@ -138,6 +147,10 @@ bool ItemCopier::Pump(DWORD milliseconds, bool* hotkey) {
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_HOTKEY && message.wParam == kHotkeyId && hotkey) *hotkey = true;
             else if (message.message == WM_HOTKEY && message.wParam == kCloseId) m_close = true;
+            else if (message.message == WM_HOTKEY && message.wParam >= kTypingId) {
+                std::lock_guard lock(m_mutex);
+                m_keys.push_back(static_cast<int>(message.wParam) - kTypingId);
+            }
             else DispatchMessageW(&message);
         }
         if (left == 0 || (hotkey && *hotkey)) return true;
@@ -166,10 +179,16 @@ void ItemCopier::Run() {
     int registeredKey = 0;
     unsigned registeredModifiers = 0;
     bool closeRegistered = false;
+    std::vector<int> typing;   // the ids registered
 
     while (true) {
         const HWND game = m_game;
-        const bool active = game && GetForegroundWindow() == game && !m_paused;
+        const HWND front = GetForegroundWindow();
+        const bool active = game && front == game && !m_paused;
+        // A click on the overlay can bring that window to the front.
+        DWORD process = 0;
+        if (game && front) GetWindowThreadProcessId(front, &process);
+        const bool ours = active || (process == GetCurrentProcessId() && !m_paused);
         const int key = active ? m_key.load() : 0;
         const unsigned modifiers = m_modifiers;
         if (key != registeredKey || (key && modifiers != registeredModifiers)) {
@@ -179,13 +198,21 @@ void ItemCopier::Run() {
             registeredKey = registered ? key : 0;   // a refused key is tried again on the next round
             registeredModifiers = modifiers;
         }
-        if (const bool wantClose = active && m_closeKey; wantClose != closeRegistered) {
+        if (const bool wantClose = ours && m_closeKey; wantClose != closeRegistered) {
             if (wantClose) closeRegistered = RegisterHotKey(nullptr, kCloseId, MOD_NOREPEAT, VK_ESCAPE) != 0;
             else { UnregisterHotKey(nullptr, kCloseId); closeRegistered = false; }
         }
 
+        if (const bool wantTyping = ours && m_typing; wantTyping == typing.empty()) {
+            for (const int id : typing) UnregisterHotKey(nullptr, id);
+            typing.clear();
+            if (wantTyping)
+                for (const int k : kTypingKeys)
+                    if (RegisterHotKey(nullptr, kTypingId + k, 0, static_cast<UINT>(k))) typing.push_back(kTypingId + k);
+        }
+
         bool pressed = false;
-        if (!Pump(50, &pressed)) break;
+        if (!Pump(m_closeKey ? 15 : 50, &pressed)) break;   // an open window may start to take keys
         if (!pressed || m_paused) continue;
         std::string text = CopyItem();
         std::lock_guard lock(m_mutex);
@@ -193,5 +220,6 @@ void ItemCopier::Run() {
     }
     if (registeredKey) UnregisterHotKey(nullptr, kHotkeyId);
     if (closeRegistered) UnregisterHotKey(nullptr, kCloseId);
+    for (const int id : typing) UnregisterHotKey(nullptr, id);
     if (m_window) DestroyWindow(m_window);
 }

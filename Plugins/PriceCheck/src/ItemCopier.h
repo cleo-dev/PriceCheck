@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 class ItemCopier {
 public:
@@ -24,6 +25,11 @@ public:
     void SetGameWindow(HWND window) { m_game = window; }
     void SetPaused(bool paused) { m_paused = paused; }           // no presses are answered
     void SetCloseKey(bool active) { m_closeKey = active; }       // take Esc for the open window
+
+    // While a number is typed into the window its keys come here and not to the game: digits, point,
+    // minus, Backspace, Delete, Tab and Enter.
+    void SetTyping(bool typing) { m_typing = typing; }
+    std::vector<int> TakeKeys();                                 // virtual keys pressed since the last call
 
     bool HotkeyTaken() const { return m_hotkeyTaken; }           // another program holds it
 
@@ -39,10 +45,11 @@ private:
     std::atomic<int>      m_key{ 0 };
     std::atomic<unsigned> m_modifiers{ 0 };
     std::atomic<HWND>     m_game{ nullptr };
-    std::atomic<bool>     m_paused{ false }, m_closeKey{ false }, m_close{ false }, m_hotkeyTaken{ false };
+    std::atomic<bool>     m_paused{ false }, m_closeKey{ false }, m_close{ false }, m_typing{ false }, m_hotkeyTaken{ false };
 
     std::mutex m_mutex;
     std::optional<std::string> m_copy;
+    std::vector<int> m_keys;
 
     HWND   m_window = nullptr;                                   // owns the clipboard while restoring
     HANDLE m_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);

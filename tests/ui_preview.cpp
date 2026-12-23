@@ -172,6 +172,11 @@ int main(int argc, char** argv) {
         frames(4, [&] { plugin.DrawUI(); });
     }
     Render(std::string(argv[3]) + "_window.bmp");
+    int failed = 0;
+    const auto expect = [&](bool ok, const char* what) { if (!ok) { ++failed; std::printf("FAILED: %s\n", what); } };
+    const auto middle = [&] { return (plugin.m_window.low.x + plugin.m_window.high.x) * 0.5f; };
+    expect(std::fabs(middle() - kWidth * 0.5f) < 2.0f, "the window opens in the middle");
+    expect(plugin.m_window.low.y >= 0.0f && plugin.m_window.high.y <= kHeight + 1.0f, "the window is on the screen");
 
     if (!plugin.m_state.listings.empty()) {   // the mouse on one of the last listings
         ImGui::EndFrame();
@@ -186,7 +191,6 @@ int main(int argc, char** argv) {
     }
 
     // The mouse on the item's last line and on the box of its minimum.
-    int failed = 0;
     if (!plugin.m_rows.empty()) {
         const auto frame = [&](ImVec2 mouse, int button, bool down) {
             io.DeltaTime = 1.0f / 60.0f;
@@ -198,8 +202,6 @@ int main(int argc, char** argv) {
         const Filter& f = plugin.m_filters[row.filter];
         const float y = (row.top + row.bottom) * 0.5f;
         const ImVec2 line((plugin.m_window.low.x + plugin.m_window.high.x) * 0.5f, y), box(plugin.m_bounds.low.x + 30.0f, y);
-        const auto expect = [&](bool ok, const char* what) { if (!ok) { ++failed; std::printf("FAILED: %s\n", what); } };
-
         const bool was = f.enabled;
         frame(line, -1, false); frame(line, 0, true); frame(line, 0, false);
         expect(f.enabled != was, "a click on a line toggles it");
@@ -210,12 +212,68 @@ int main(int argc, char** argv) {
         frame(box, -1, false); frame(box, 1, true); frame(box, 1, false);
         expect(!f.minimum, "a right click clears it");
         expect(plugin.m_changed && plugin.m_open, "the search is marked as changed");
-        if (!failed) std::puts("clicks: all passed");
+
+        const auto type = [&](std::initializer_list<int> keys) {
+            { std::lock_guard lock(plugin.m_copier->m_mutex); plugin.m_copier->m_keys.assign(keys); }
+            frame(box, -1, false);
+        };
+        const auto click = [&](ImVec2 at) { frame(at, -1, false); frame(at, 0, true); frame(at, 0, false); };
+        click(box);
+        expect(plugin.m_edit && !plugin.m_edit->box.upper && plugin.m_copier->m_typing, "a click opens the box for typing");
+        type({ '4', VK_NUMPAD2, '7', VK_BACK });
+        expect(plugin.m_edit && plugin.m_edit->text == "42" && !f.minimum, "digits and Backspace reach the box");
+        ImGui::NewFrame(); plugin.DrawUI(); Render(std::string(argv[3]) + "_typing.bmp"); ImGui::EndFrame();
+        type({ VK_TAB });
+        expect(f.minimum == 42.0 && plugin.m_edit && plugin.m_edit->box.upper, "Tab keeps the number and goes to the maximum");
+        type({ '9', '0' });
+        click(line);
+        if (!f.enabled) click(line);
+        expect(f.maximum == 90.0 && !plugin.m_edit && !plugin.m_copier->m_typing, "a click elsewhere keeps the number");
+        click(box);
+        type({ '7' });
+        plugin.m_copier->m_close = true;
+        frame(box, -1, false);
+        expect(f.minimum == 42.0 && !plugin.m_edit && plugin.m_open, "Esc leaves the box as it was and the window open");
+        click(box);
+        type({ VK_DELETE });
+        const ImVec2 upper(plugin.m_bounds.high.x - 30.0f, y);
+        click(upper);
+        expect(!f.minimum && plugin.m_edit && plugin.m_edit->box.upper && plugin.m_edit->text == "90", "an emptied box is no limit");
+        plugin.m_edit.reset();
     }
+    // The other places.
+    plugin.m_settings.place = kFixed;
+    plugin.m_settings.x = 30;
+    plugin.m_settings.y = 25;
+    plugin.Open(text);
+    frames(20, [&] { plugin.DrawUI(); }); ImGui::EndFrame();
+    expect(plugin.m_window.low.x == 30.0f && (plugin.m_window.low.y == 25.0f || plugin.m_window.high.y >= kHeight - 1.0f), "a fixed window is at its coordinates");
+    plugin.m_settings.x = 5000;
+    plugin.Open(text);
+    frames(20, [&] { plugin.DrawUI(); }); ImGui::EndFrame();
+    expect(plugin.m_window.high.x <= kWidth + 1.0f, "coordinates off the screen are brought back");
+    plugin.m_settings.place = kCenter;
+    plugin.m_settings.x = plugin.m_settings.y = 100;
+    for (int i = 0; i < 100 && plugin.m_state.status != SearchStatus::Done; ++i) { frames(2, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(50); }
+    if (!plugin.m_state.listings.empty()) {
+        plugin.m_service->m_travel.status = TravelState::Status::Failed;
+        plugin.m_service->m_travel.problem = TravelState::Problem::NotInGame;
+        plugin.m_service->m_travel.id = plugin.m_state.listings[plugin.m_state.listings.size() > 6 ? 6 : 0].id;
+        plugin.m_settings.travel = true;
+        plugin.m_session = "x";
+        const ImVec2 mouse(plugin.m_window.low.x + 40.0f, plugin.m_window.high.y - ImGui::GetFontSize() * 4.0f);
+        for (int i = 0; i < 40; ++i) { io.DeltaTime = 1.0f / 60.0f; io.AddMousePosEvent(mouse.x, mouse.y); ImGui::NewFrame(); plugin.DrawUI(); if (i < 39) ImGui::EndFrame(); }
+        Render(std::string(argv[3]) + "_travel.bmp");
+        ImGui::EndFrame();
+        plugin.m_service->ForgetTravel();
+        plugin.m_settings.travel = false;
+        plugin.m_session.clear();
+    }
+    if (!failed) std::puts("clicks: all passed");
 
     frames(4, [&] {
         ImGui::SetNextWindowPos(ImVec2(20, 20));
-        ImGui::SetNextWindowSize(ImVec2(640, 0));
+        ImGui::SetNextWindowSize(ImVec2(700, 0));
         ImGui::Begin("Settings");
         plugin.DrawSettings();
         ImGui::End();

@@ -9,6 +9,7 @@
 #include "../Plugins/PriceCheck/src/ItemParser.h"
 #include "../Plugins/PriceCheck/src/RateLimiter.h"
 #include "../Plugins/PriceCheck/src/TradeQuery.h"
+#include "../Plugins/PriceCheck/src/Session.h"
 #include "../Plugins/PriceCheck/src/TradeService.h"
 #include "../Plugins/PriceCheck/src/Trends.h"
 
@@ -127,7 +128,8 @@ static void TestQuery() {
 
     const Item ring = Parse("RareWithImplicit");
     json q = search(ring, Profile::Quick, filters, options);
-    CHECK(DefaultProfile(ring) == Profile::Quick);
+    CHECK(DefaultProfile(ring) == Profile::Broad && ProfilePercent(Profile::Quick, 10) == 0 && ProfilePercent(Profile::Broad, 10) == 10);
+    CHECK(q["stats"][0]["filters"][2]["value"]["min"] == 143);
     CHECK(EnabledStats(filters) == 5 && options.statsNeeded == 3 && !options.useBase && options.excludeCorrupted);
     CHECK(q["stats"][0]["type"] == "count" && q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"].size() == 5);
     CHECK(q["filters"]["type_filters"]["filters"]["category"]["option"] == "accessory.ring" && !q.contains("type"));
@@ -138,8 +140,8 @@ static void TestQuery() {
     CHECK(q["type"] == "Prismatic Ring" && q["stats"][0]["type"] == "and" && q["stats"][0]["filters"].size() == 6);
     CHECK(q["stats"][0]["filters"][0]["value"]["min"] == 8);
     q = search(ring, Profile::Broad, filters, options);
-    CHECK(q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"][2]["value"]["min"] == 114);   // 143 - 20%
-    CHECK(q["stats"][0]["filters"][0]["id"] == "pseudo.pseudo_total_elemental_resistance" && q["stats"][0]["filters"][0]["value"]["min"] == 31);   // 3 x 8 + 15
+    CHECK(q["stats"][0]["value"]["min"] == 3 && q["stats"][0]["filters"][2]["value"]["min"] == 129);   // 143 - 10%
+    CHECK(q["stats"][0]["filters"][0]["id"] == "pseudo.pseudo_total_elemental_resistance" && q["stats"][0]["filters"][0]["value"]["min"] == 35);   // 3 x 8 + 15, less 10%
 
     options.currency = "exalted";
     options.listedWithin = "1week";
@@ -161,16 +163,17 @@ static void TestQuery() {
     CHECK(q["name"] == "The Eternal Spark" && q["type"] == "Crystal Focus" && q["stats"][0]["filters"].empty());
     q = search(unique, Profile::Broad, filters, options);   // the two modifiers that have a range
     CHECK(q["stats"][0]["type"] == "and" && q["stats"][0]["filters"].size() == 2);
-    CHECK(!HasProfile(unique, Profile::Base));
+    CHECK(!HasProfile(unique, Profile::Base) && DefaultProfile(unique) == Profile::Quick);
 
     const Item crown = Parse("NormalItem");
-    CHECK(DefaultProfile(crown) == Profile::Base && !HasProfile(crown, Profile::Exact));
+    CHECK(DefaultProfile(crown) == Profile::Base && !HasProfile(crown, Profile::Exact) && HasProfile(crown, Profile::Broad));
     q = search(crown, Profile::Base, filters, options);
     CHECK(q["filters"]["type_filters"]["filters"]["rarity"]["option"] == "normal" && !q["filters"].contains("equipment_filters"));
 
     const Item wand = Parse("WandRareItem");   // "reduced Attribute Requirements": lower is better
     q = search(wand, Profile::Quick, filters, options);
     bool upper = false;
+    ApplyProfile(wand, Profile::Broad, 10, filters, options);
     for (const Filter& f : filters) upper |= f.lowIsBest && f.maximum == -18.0 && !f.minimum;
     CHECK(upper);
 }
@@ -215,7 +218,7 @@ static void TestTotals() {
     const Item map = Parse("RareMap");
     CHECK(map.revives == 2 && map.dropRarity == 52 && map.packSize == 9 && map.monsterRarity == 23 && map.waystoneChance == 95);
     filters = BuildFilters(map);
-    ApplyProfile(map, Profile::Quick, 10, filters, options);
+    ApplyProfile(map, Profile::Broad, 10, filters, options);
     const json q = json::parse(BuildQuery(map, filters, options))["query"];
     CHECK(q["type"] == "Waystone (Tier 14)" && q["filters"]["map_filters"]["filters"]["map_iir"]["min"] == 47 && q["stats"][0]["filters"].empty());
     const std::vector<Filter> noRevives = BuildFilters(Parse("RareMapFakeAllProps"));
@@ -344,6 +347,48 @@ static void TestAnswers() {
     CHECK(UrlEncode("Rise of X's") == "Rise%20of%20X%27s");
 }
 
+static void TestTravel() {
+    using Problem = TravelState::Problem;
+    const json q = json::parse(SellerQuery(R"({"query":{"type":"A","filters":{"trade_filters":{"filters":{"collapse":{"option":"true"},"price":{"option":"divine"}}}}}})", "Se\"ller#1"));
+    const json& filters = q["query"]["filters"]["trade_filters"]["filters"];
+    CHECK(filters["account"]["input"] == "Se\"ller#1" && !filters.contains("collapse") && filters["price"]["option"] == "divine" && q["query"]["type"] == "A");
+    CHECK(json::parse(SellerQuery(R"({"query":{}})", "B"))["query"]["filters"]["trade_filters"]["filters"]["account"]["input"] == "B");
+
+    std::string ticket;
+    CHECK(ReadTicket(R"({"result":[null,{"id":"a","listing":{"fee":1,"hideout_token":"x.y.z"}}]})", "a", ticket) == Problem::None && ticket == "x.y.z");
+    ticket.clear();
+    CHECK(ReadTicket(R"({"result":[{"id":"a","listing":{"fee":1}}]})", "a", ticket) == Problem::Session && ticket.empty());   // as for a visitor
+    CHECK(ReadTicket(R"({"result":[{"id":"b","listing":{"fee":1,"hideout_token":"x"}}]})", "a", ticket) == Problem::Gone && ticket.empty());   // never another listing
+    CHECK(ReadTicket(R"({"result":[null]})", "a", ticket) == Problem::Gone && ReadTicket("<html>", "a", ticket) == Problem::Refused);
+
+    const auto read = [](int status, const char* body, bool anyway = false) {
+        HttpResponse r;
+        r.ok = status != 0;
+        r.status = status;
+        r.body = body;
+        r.headers["retry-after"] = "42";
+        return ReadTravel(r, anyway);
+    };
+    CHECK(read(200, R"({"success":true})").status == TravelState::Status::Done);
+    CHECK(read(200, R"({"success":false})").problem == Problem::InDemand && read(200, "{}", true).problem == Problem::Gone);
+    CHECK(read(401, R"({"error":{"code":8,"message":"Unauthorized"}})").problem == Problem::Session && read(403, "").problem == Problem::Blocked);
+    CHECK(read(400, R"({"error":{"message":"You must be online in the same league"}})").problem == Problem::League);
+    // As the site answered on 2026-12-23.
+    CHECK(read(400, R"({"error":{"code":2,"message":"Invalid query; Your account must be in-game to use this feature"}})").problem == Problem::NotInGame);
+    CHECK(read(404, R"({"error":{"code":1,"message":"Resource not found; Item no longer available"}})").problem == Problem::Gone);
+    CHECK(read(404, "").problem == Problem::Gone && read(0, "").problem == Problem::NoAnswer && read(503, "").problem == Problem::Refused);
+    CHECK(read(429, "").problem == Problem::Limited && read(429, "").wait == 42);
+
+    const std::string session = "0123456789abcdef0123456789abcdef";
+    CHECK(CleanSession(" POESESSID=" + session + ";\n") == session && CleanSession(session) == session);
+    CHECK(CleanSession("short").empty() && CleanSession(session + "\r\nX: y").empty() && CleanSession("").empty());
+    const std::filesystem::path file = g_repo / "x64" / "tests" / "session.bin";
+    CHECK(SaveSession(file, session) && LoadSession(file) == session);
+    CHECK(ReadFile(file).value_or("").find(session) == std::string::npos);   // not readable on the disk
+    WriteFileSafely(file, "damaged");
+    CHECK(LoadSession(file).empty() && SaveSession(file, "") && !std::filesystem::exists(file) && SaveSession(file, "") && LoadSession(file).empty());
+}
+
 // Everything but the searches: updates of the tables, week of the prices, pictures.
 static void TestLiveData(const std::string& league) {
     const auto wait = [](const auto& done) { for (int i = 0; i < 400 && !done(); ++i) Sleep(100); return done(); };
@@ -420,6 +465,26 @@ static void TestLive() {
     state = finish();
     std::printf("  live: repaired search: %d repairs, %d found %s\n", state.repairs, state.total, state.detail.c_str());
     CHECK(state.status == SearchStatus::Done && state.repairs == 2 && state.total > 0);
+    // The whole way of a travel up to the ticket, with a login that does not exist: nobody travels.
+    Sleep(2600);
+    {
+        const Item ring = Parse("RareWithImplicit");
+        std::vector<Filter> filters = BuildFilters(ring);
+        SearchOptions options;
+        ApplyProfile(ring, Profile::Broad, 10, filters, options);
+        service.Search("", BuildQuery(ring, filters, options));
+        state = finish();
+        CHECK(!state.listings.empty() && state.listings[0].instant && !state.listings[0].id.empty() && !state.query.empty());
+        if (!state.listings.empty()) {
+            Sleep(2600);
+            service.Travel(state, state.listings[0], std::string(32, '0'), false);
+            TravelState travel;
+            do { Sleep(50); travel = service.Travelling(); } while (travel.status == TravelState::Status::Working);
+            std::printf("  live: travel without a real login: problem %d %s\n", static_cast<int>(travel.problem), travel.detail.c_str());
+            CHECK(travel.status == TravelState::Status::Failed && travel.problem == TravelState::Problem::Session && travel.id == state.listings[0].id);
+            CHECK(service.State().status == SearchStatus::Done);   // the search on the screen stays
+        }
+    }
     service.Exchange("", "chaos");
     state = finish();
     std::printf("  live: exchange: %zu offers %s\n", state.listings.size(), state.detail.c_str());
@@ -446,6 +511,7 @@ int main(int argc, char** argv) {
         TestRepair();
         TestLimiter();
         TestAnswers();
+        TestTravel();
         if (argc > 2 && std::string(argv[2]) == "--live") TestLive();
     } catch (const std::exception& e) {
         ++g_failed;

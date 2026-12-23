@@ -1,8 +1,6 @@
-- Pictures of the item and of currencies.
-- Totals: elemental resistance, life, mana, energy shield and attributes are searched as sums.
-- Damage and defences are compared at 20% quality, as the trade site does. Items below that were searched too low.
-- Currency: live offers of sellers, poe.ninja price and the last 7 days. The same week for uniques.
-- Hold the cursor over a listing to see the item, and load more than 10 listings. Each seller appears once.
-- Unidentified uniques show what they can be, with prices.
-- Waystones are searched by what they give. New filters: empty prefixes and suffixes, fractured, sanctified, mirrored, twice corrupted, required level, reload time.
-- The item data updates and repairs itself, so a game patch needs no new version of the plugin.
+- The minimum and maximum can be typed: click the box. The game does not get those keys.
+- The window opens in the middle of the screen. The settings offer beside the cursor or fixed coordinates.
+- Templates: Broad (-10%), Crafting base, Quick price and Exact match. Choose which one uniques, rares, magic and normal items open with, and the margin.
+- Quick price now uses the item's own values, and Broad starts 10% below. They used to start 10% and 20% below.
+- Click a listing to open it on the trade site.
+- Optional, off by default: a click on an instant buyout listing takes you to the seller's hideout. It needs your trade site login; read the warning in the settings first.

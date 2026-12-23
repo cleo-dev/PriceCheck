@@ -252,6 +252,13 @@ int DefaultStatsNeeded(const std::vector<Filter>& filters) {
     return enabled > 3 ? enabled - 2 : enabled;
 }
 
+// Partly met, these are worth nothing: a gem level or a socket less is another item.
+static bool IsWhole(const Filter& f) {
+    return f.id == "type_filters.ilvl" || f.id == "type_filters.quality" || f.id == "misc_filters.gem_level" ||
+           f.id == "equipment_filters.rune_sockets" || f.id == "map_filters.map_revives" || f.id == "req_filters.lvl" ||
+           f.id.starts_with("pseudo.pseudo_number_of_");
+}
+
 bool HasProfile(const Item& item, Profile profile) {
     if (item.rarity == Rarity::Currency || !item.identified) return profile == Profile::Quick;
     if (profile == Profile::Quick) return true;
@@ -261,29 +268,25 @@ bool HasProfile(const Item& item, Profile profile) {
                                category.starts_with("accessory.");
         return craftable && item.rarity <= Rarity::Rare && !item.corrupted && !item.mirrored;
     }
-    return std::any_of(item.stats.begin(), item.stats.end(), [](const ParsedStat& s) { return !s.tradeId.empty(); });
+    if (std::any_of(item.stats.begin(), item.stats.end(), [](const ParsedStat& s) { return !s.tradeId.empty(); })) return true;
+    if (profile != Profile::Broad) return false;
+    const std::vector<Filter> filters = BuildFilters(item);   // damage or defences alone
+    return std::any_of(filters.begin(), filters.end(), [](const Filter& f) { return f.usual && f.hasValue && !IsWhole(f); });
 }
 
 // In this game an item never goes back to normal, so a normal item is bought to craft on.
 Profile DefaultProfile(const Item& item) {
-    return item.rarity == Rarity::Normal && HasProfile(item, Profile::Base) ? Profile::Base : Profile::Quick;
+    if (item.rarity == Rarity::Normal && HasProfile(item, Profile::Base)) return Profile::Base;
+    return item.rarity != Rarity::Unique && HasProfile(item, Profile::Broad) ? Profile::Broad : Profile::Quick;
 }
 
-int ProfilePercent(const Item& item, Profile profile, int percentBelow) {
-    const bool unique = item.rarity == Rarity::Unique;
-    if (profile == Profile::Quick) return unique ? 0 : percentBelow;
-    if (profile == Profile::Broad) return unique ? percentBelow : percentBelow * 2;
-    return 0;
-}
+int ProfilePercent(Profile profile, int percentBelow) { return profile == Profile::Broad ? percentBelow : 0; }
 
 void ApplyProfile(const Item& item, Profile profile, int percentBelow, std::vector<Filter>& filters, SearchOptions& options) {
-    const int percent = ProfilePercent(item, profile, percentBelow);
+    const int percent = ProfilePercent(profile, percentBelow);
     for (Filter& f : filters) {
         const bool level = f.id == "type_filters.ilvl";
-        // Partly met, these are worth nothing: a gem level or a socket less is another item.
-        const bool whole = level || f.id == "type_filters.quality" || f.id == "misc_filters.gem_level" ||
-                           f.id == "equipment_filters.rune_sockets" || f.id == "map_filters.map_revives" || f.id == "req_filters.lvl" ||
-                           f.id.starts_with("pseudo.pseudo_number_of_");
+        const bool whole = IsWhole(f);
         f.minimum.reset();
         f.maximum.reset();
         if (f.hasValue) (f.lowIsBest ? f.maximum : f.minimum) = whole ? f.value : WorseBy(f.value, percent, f.lowIsBest, f.decimals);
@@ -309,7 +312,7 @@ void ApplyProfile(const Item& item, Profile profile, int percentBelow, std::vect
     options.excludeCorrupted = !item.corrupted;
     const int enabled = EnabledStats(filters);
     const bool some = item.rarity != Rarity::Unique && (profile == Profile::Quick || profile == Profile::Broad);
-    options.statsNeeded = !some ? enabled : profile == Profile::Quick ? DefaultStatsNeeded(filters) : (enabled + 1) / 2;
+    options.statsNeeded = some ? DefaultStatsNeeded(filters) : enabled;
 }
 
 std::string BuildQuery(const Item& item, const std::vector<Filter>& filters, const SearchOptions& options) {

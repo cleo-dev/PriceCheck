@@ -75,7 +75,11 @@ std::map<std::string, std::string> ReadHeaders(HINTERNET request) {
 
 }  // namespace
 
-HttpClient::HttpClient(const wchar_t* host, HANDLE stop) : m_stop(stop) {
+HttpClient::HttpClient(const wchar_t* host, HANDLE stop, const std::string& session) : m_stop(stop), m_host(host) {
+    if (!session.empty()) {
+        m_login = L"\r\nCookie: POESESSID=" + std::wstring(session.begin(), session.end()) +
+                  L"\r\nX-Requested-With: XMLHttpRequest\r\nOrigin: https://" + m_host;
+    }
     m_session = WinHttpOpen(L"PoE2PriceCheck/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                             WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC);
     if (!m_session) return;
@@ -97,6 +101,14 @@ HttpResponse HttpClient::Request(const wchar_t* method, const std::wstring& path
                                            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!request) return response;
 
+    if (!m_login.empty()) {   // the login goes to this host only, and only the one given
+        DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+        if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off))) {
+            WinHttpCloseHandle(request);
+            return response;
+        }
+    }
+
     // Declared before the handle is closed below, and freed only after its last callback.
     Pending pending;
     std::string chunk;
@@ -114,10 +126,10 @@ HttpResponse HttpClient::Request(const wchar_t* method, const std::wstring& path
         return WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1 && !pending.failed;
     };
     const auto run = [&] {
-        const wchar_t* headers = json.empty() ? L"Accept: */*"
-                                              : L"Accept: */*\r\nContent-Type: application/json";
+        const std::wstring headers = (json.empty() ? L"Accept: */*" : L"Accept: */*\r\nContent-Type: application/json") + m_login +
+                                     (m_login.empty() ? std::wstring() : L"\r\nReferer: https://" + m_host + m_referer);
         const DWORD length = static_cast<DWORD>(json.size());
-        if (!finished(WinHttpSendRequest(request, headers, static_cast<DWORD>(-1),
+        if (!finished(WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(-1),
                                          json.empty() ? nullptr : const_cast<char*>(json.data()), length, length, context)))
             return false;
         if (!finished(WinHttpReceiveResponse(request, nullptr))) return false;

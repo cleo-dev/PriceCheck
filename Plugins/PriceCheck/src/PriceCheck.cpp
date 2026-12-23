@@ -18,6 +18,7 @@
 #include "Images.h"
 #include "ItemCopier.h"
 #include "ItemParser.h"
+#include "Session.h"
 #include "TradeQuery.h"
 #include "TradeService.h"
 #include "Trends.h"
@@ -26,7 +27,9 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <ctime>
 #include <map>
@@ -94,6 +97,25 @@ const char* RarityText(Rarity rarity) {
     }
 }
 
+// The ready-made searches, in the order of their buttons.
+constexpr struct { Profile profile; const char* id; const char* label; const char* tip; } kProfiles[] = {
+    { Profile::Broad, "broad", I18n::Key("profile_broad"), I18n::Key("profile_broad_tip") },
+    { Profile::Base, "base", I18n::Key("profile_base"), I18n::Key("profile_base_tip") },
+    { Profile::Quick, "quick", I18n::Key("profile_quick"), I18n::Key("profile_quick_tip") },
+    { Profile::Exact, "exact", I18n::Key("profile_exact"), I18n::Key("profile_exact_tip") },
+};
+
+// What a kind of item opens with.
+struct Template { Profile profile; int margin; };
+enum { kUnique, kRare, kMagic, kNormal, kKinds };
+constexpr const char* kKindIds[kKinds] = { "unique", "rare", "magic", "normal" };
+constexpr Rarity kKindRarities[kKinds] = { Rarity::Unique, Rarity::Rare, Rarity::Magic, Rarity::Normal };
+constexpr Template kTemplates[kKinds] = { { Profile::Quick, 10 }, { Profile::Broad, 10 }, { Profile::Broad, 10 }, { Profile::Base, 10 } };
+
+constexpr const char* kPlaceIds[] = { "center", "cursor", "fixed" };
+constexpr const char* kPlaceKeys[] = { I18n::Key("place_center"), I18n::Key("place_cursor"), I18n::Key("place_fixed") };
+enum { kCenter, kCursor, kFixed };
+
 // "2 h"
 std::string Age(std::time_t since) {
     const double minutes = (std::max)(0.0, std::difftime(std::time(nullptr), since) / 60.0);
@@ -146,7 +168,10 @@ struct Settings {
     std::string league;                // empty: the current softcore league
     int  status = 0;                   // index of kStatusIds
     int  currency = 0;                 // index of kCurrencyIds
-    int  percentBelow = 10;
+    std::array<Template, kKinds> templates = std::to_array(kTemplates);
+    int  place = kCenter;              // of the window: index of kPlaceIds
+    int  x = 100, y = 100;             // of its corner, when fixed
+    bool travel = false;               // a click on a listing goes to the seller, with the player's login
     bool searchAtOnce = true;
     float opacity = 0.95f;
     bool pictures = true;
@@ -167,6 +192,7 @@ public:
     void OnEnable(bool) override {
         BindImGui();
         LoadSettings();
+        m_session = LoadSession(SessionPath());
         const std::filesystem::path cache = DirectoryPath() / "cache";
         m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, PluginSDK_GetInfo()->version, m_settings.updates);
         m_service = std::make_unique<TradeService>(cache);
@@ -190,8 +216,17 @@ public:
         m_store->CheckIfDue();
         if (const auto copied = m_copier->TakeCopy()) Open(*copied);
         else if (m_open && m_waitingText && m_store->Data()) Open(std::string(*m_waitingText));   // the tables are there now
-        if (m_copier->TakeClose() || (m_open && ClickedOutside())) m_open = false;
+        const bool escape = m_copier->TakeClose();
+        if (escape && m_edit) m_edit.reset();
+        else if (escape || (m_open && ClickedOutside())) m_open = false;
+        const TravelState travel = m_service->Travelling();
+        if (travel.status == TravelState::Status::Done) {   // the seller's shop is what matters now
+            if (m_travelling) m_open = false;
+            m_service->ForgetTravel();
+        }
         if (m_open) DrawWindow();
+        else m_edit.reset();
+        m_copier->SetTyping(m_edit.has_value());
         m_copier->SetCloseKey(m_open);
         ctx()->Overlay.SetWantsOverlayInput(m_open);
     }
@@ -225,9 +260,8 @@ public:
             const char* league = I18n::Tr("settings_league");
             const char* status = I18n::Tr("settings_status");
             const char* currency = I18n::Tr("settings_currency");
-            const char* margin = I18n::Tr("settings_margin");
             const char* opacity = I18n::Tr("settings_opacity");
-            const LabelColumn col({ league, status, currency, margin, opacity });
+            const LabelColumn col({ league, status, currency, opacity });
             col.Row(league);
             changed |= LeagueCombo();
             Tip(I18n::Tr("settings_league_tip"));
@@ -235,13 +269,30 @@ public:
             changed |= KeyCombo("##status", m_settings.status, kStatusKeys);
             col.Row(currency);
             changed |= KeyCombo("##currency", m_settings.currency, kCurrencyKeys);
-            changed |= SliderIntRow(col, margin, "##margin", &m_settings.percentBelow, 0, 50, "%d%%",
-                                    I18n::Tr("settings_margin_tip"));
             changed |= SliderFloatRow(col, opacity, "##opacity", &m_settings.opacity, 0.5f, 1.0f, "%.2f");
         }
         changed |= Check(I18n::Tr("settings_pictures"), "pictures", &m_settings.pictures, I18n::Tr("settings_pictures_tip"));
         changed |= Check(I18n::Tr("settings_search_at_once"), "searchAtOnce", &m_settings.searchAtOnce,
                          I18n::Tr("settings_search_at_once_tip"));
+        EndCard();
+
+        ImGui::Spacing();
+        BeginCard("##templates");
+        Heading(ICON_FA_LIST_CHECK, I18n::Tr("settings_templates"), I18n::Tr("settings_templates_help"));
+        changed |= TemplateRows();
+        EndCard();
+
+        ImGui::Spacing();
+        BeginCard("##place");
+        Heading(ICON_FA_UP_DOWN_LEFT_RIGHT, I18n::Tr("settings_place"));
+        changed |= PlaceRows();
+        EndCard();
+
+        ImGui::Spacing();
+        BeginCard("##travel");
+        Heading(ICON_FA_HOUSE, I18n::Tr("settings_travel"), I18n::Tr("settings_travel_help"));
+        changed |= Check(I18n::Tr("settings_travel_on"), "travel", &m_settings.travel);
+        TravelRows();
         EndCard();
 
         ImGui::Spacing();
@@ -258,10 +309,16 @@ public:
 
     void SaveSettings() override {
         if (!m_settingsLoaded) return;
+        json templates;
+        for (int i = 0; i < kKinds; ++i) {
+            const auto it = std::find_if(std::begin(kProfiles), std::end(kProfiles), [&](const auto& p) { return p.profile == m_settings.templates[i].profile; });
+            templates[kKindIds[i]] = { { "search", it->id }, { "margin", m_settings.templates[i].margin } };
+        }
         WriteFileSafely(SettingsPath(), json{ { "key", m_settings.key }, { "alt", m_settings.alt }, { "ctrl", m_settings.ctrl },
                       { "shift", m_settings.shift }, { "league", m_settings.league },
                       { "status", kStatusIds[m_settings.status] },
-                      { "currency", kCurrencyIds[m_settings.currency] }, { "percentBelow", m_settings.percentBelow },
+                      { "currency", kCurrencyIds[m_settings.currency] }, { "templates", templates },
+                      { "place", kPlaceIds[m_settings.place] }, { "x", m_settings.x }, { "y", m_settings.y }, { "travel", m_settings.travel },
                       { "searchAtOnce", m_settings.searchAtOnce }, { "opacity", m_settings.opacity },
                       { "pictures", m_settings.pictures }, { "updates", m_settings.updates } }.dump(2));
     }
@@ -286,6 +343,8 @@ private:
 
     std::filesystem::path SettingsPath() const { return DirectoryPath() / "config" / "settings.json"; }
 
+    std::filesystem::path SessionPath() const { return DirectoryPath() / "config" / "session.bin"; }
+
     // A damaged file is set aside; of a file with a wrong value the others are kept.
     void LoadSettings() {
         Settings s;
@@ -306,13 +365,20 @@ private:
                 if (j.contains(name)) value = j[name].get<std::decay_t<decltype(value)>>();
             } catch (const json::exception&) {}
         };
-        std::string status, currency;
+        std::string status, currency, place;
+        int margin = -1;   // one for all, before 1.3
+        json templates;
         get("key", s.key);
         get("alt", s.alt);
         get("ctrl", s.ctrl);
         get("shift", s.shift);
         get("league", s.league);
-        get("percentBelow", s.percentBelow);
+        get("percentBelow", margin);
+        get("templates", templates);
+        get("place", place);
+        get("x", s.x);
+        get("y", s.y);
+        get("travel", s.travel);
         get("searchAtOnce", s.searchAtOnce);
         get("opacity", s.opacity);
         get("pictures", s.pictures);
@@ -320,7 +386,21 @@ private:
         get("status", status);
         get("currency", currency);
         if (s.key < 0 || s.key > 255) s.key = Settings().key;
-        s.percentBelow = std::clamp(s.percentBelow, 0, 50);
+        for (int i = 0; i < kKinds; ++i) {
+            Template& t = s.templates[i];
+            if (margin >= 0) t.margin = margin;
+            try {
+                const json saved = templates.is_object() ? templates.value(kKindIds[i], json::object()) : json::object();
+                t.margin = saved.value("margin", t.margin);
+                for (const auto& p : kProfiles)
+                    if (saved.value("search", "") == p.id && (i != kUnique || p.profile != Profile::Base)) t.profile = p.profile;
+            } catch (const json::exception&) {}
+            t.margin = std::clamp(t.margin, 0, 50);
+        }
+        for (int i = 0; i < IM_ARRAYSIZE(kPlaceIds); ++i)
+            if (place == kPlaceIds[i]) s.place = i;
+        s.x = std::clamp(s.x, 0, 20000);
+        s.y = std::clamp(s.y, 0, 20000);
         s.opacity = s.opacity >= 0.5f && s.opacity <= 1.0f ? s.opacity : Settings().opacity;
         for (int i = 0; i < IM_ARRAYSIZE(kStatusIds); ++i)
             if (status == kStatusIds[i]) s.status = i;
@@ -351,6 +431,105 @@ private:
             if (ImGui::Button(I18n::TrId("updates_open")))
                 ShellExecuteW(nullptr, L"open", L"https://github.com/cleo-dev/PriceCheck/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
         }
+    }
+
+    // "Rare    [Broad v]  [-10%]"
+    bool TemplateRows() {
+        const char* labels[kKinds];
+        for (int i = 0; i < kKinds; ++i) labels[i] = RarityText(kKindRarities[i]);
+        const PluginUi::LabelColumn col({ labels[0], labels[1], labels[2], labels[3] });
+        const float em = ImGui::GetFontSize();
+        bool changed = false;
+        for (int i = 0; i < kKinds; ++i) {
+            Template& t = m_settings.templates[i];
+            ImGui::PushID(i);
+            col.RowNoWidth(labels[i]);
+            std::vector<const char*> names;
+            std::vector<Profile> profiles;
+            int index = 0;
+            for (const auto& p : kProfiles) {
+                if (i == kUnique && p.profile == Profile::Base) continue;
+                if (p.profile == t.profile) index = static_cast<int>(names.size());
+                names.push_back(I18n::Tr(p.label));
+                profiles.push_back(p.profile);
+            }
+            ImGui::SetNextItemWidth(em * 9.0f);
+            if (PluginUi::Combo("##search", index, names.data(), static_cast<int>(names.size()))) {
+                t.profile = profiles[index];
+                changed = true;
+            }
+            PluginUi::Tip(I18n::Tr("settings_template_tip"));
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(em * 7.0f);
+            changed |= ImGui::SliderInt("##margin", &t.margin, 0, 50, "-%d%%", ImGuiSliderFlags_AlwaysClamp);
+            PluginUi::Tip(I18n::Tr("settings_margin_tip"));
+            ImGui::PopID();
+        }
+        if (ImGui::Button(I18n::TrId("settings_templates_reset"))) {
+            m_settings.templates = std::to_array(kTemplates);
+            changed = true;
+        }
+        return changed;
+    }
+
+    bool PlaceRows() {
+        const char* place = I18n::Tr("settings_place_where");
+        const char* corner = I18n::Tr("settings_place_corner");
+        const PluginUi::LabelColumn col({ place, corner });
+        col.Row(place);
+        bool changed = KeyCombo("##place", m_settings.place, kPlaceKeys);
+        ImGui::BeginDisabled(m_settings.place != kFixed);
+        col.Row(corner);
+        int xy[] = { m_settings.x, m_settings.y };
+        if (ImGui::InputInt2("##xy", xy)) {
+            m_settings.x = std::clamp(xy[0], 0, 20000);
+            m_settings.y = std::clamp(xy[1], 0, 20000);
+            changed = true;
+        }
+        PluginUi::Tip(I18n::Tr("settings_place_corner_tip"));
+        ImGui::EndDisabled();
+        const bool known = m_window.high.x > m_window.low.x;   // it was open once
+        ImGui::BeginDisabled(!known);
+        if (ImGui::Button(I18n::TrId("settings_place_use"))) {
+            m_settings.place = kFixed;
+            m_settings.x = (std::max)(0, static_cast<int>(m_window.low.x));
+            m_settings.y = (std::max)(0, static_cast<int>(m_window.low.y));
+            changed = true;
+        }
+        ImGui::EndDisabled();
+        PluginUi::Tip(I18n::Tr("settings_place_use_tip"));
+        return changed;
+    }
+
+    // The player's login to the trade site: typed here, never shown again.
+    void TravelRows() {
+        using namespace PluginUi;
+        Hint(I18n::Tr("settings_travel_warning"));
+        ImGui::BeginDisabled(!m_settings.travel);
+        if (m_session.empty()) {
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 15.0f);
+            InputString("##session", "POESESSID", m_sessionTyped, ImGuiInputTextFlags_Password);
+            Tip(I18n::Tr("settings_session_tip"));
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_sessionTyped.empty());
+            if (ImGui::Button(I18n::TrId("settings_session_save"))) {
+                m_session = CleanSession(m_sessionTyped);
+                m_sessionProblem = m_session.empty() ? I18n::Key("settings_session_wrong") : nullptr;
+                if (!m_session.empty() && !SaveSession(SessionPath(), m_session)) m_sessionProblem = I18n::Key("settings_session_unsaved");
+                m_sessionTyped.assign(m_sessionTyped.size(), ' ');
+                m_sessionTyped.clear();
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::EndDisabled();
+        if (!m_session.empty()) {
+            Hint(I18n::Tr("settings_session_saved"));
+            if (ImGui::Button(I18n::TrId("settings_session_delete"))) {
+                m_session.clear();
+                m_sessionProblem = SaveSession(SessionPath(), {}) ? nullptr : I18n::Key("settings_session_undeleted");
+            }
+        }
+        if (m_sessionProblem) Hint(I18n::Tr(m_sessionProblem));
     }
 
     bool LeagueCombo() {
@@ -388,6 +567,10 @@ private:
         m_hostPrice = {};
         m_codeChaos.clear();
         m_place = !m_waitingText;
+        m_edit.reset();
+        m_travelling = false;
+        m_service->ForgetTravel();
+        m_profiles.clear();
         m_open = true;
         m_waitingText.reset();
         m_uniques.clear();
@@ -409,8 +592,17 @@ private:
 
         m_filters = BuildFilters(m_item);
         m_options = SearchOptions();
+        for (const auto& p : kProfiles)
+            if (HasProfile(m_item, p.profile)) m_profiles.push_back(p.profile);
         m_profile = DefaultProfile(m_item);
-        ApplyProfile(m_item, m_profile, m_settings.percentBelow, m_filters, m_options);
+        m_margin = Settings().templates[kRare].margin;
+        for (int i = 0; i < kKinds; ++i) {
+            if (m_item.rarity != kKindRarities[i]) continue;
+            const Template& t = m_settings.templates[i];
+            m_margin = t.margin;
+            if (HasProfile(m_item, t.profile)) m_profile = t.profile;
+        }
+        ApplyProfile(m_item, m_profile, m_margin, m_filters, m_options);
         m_status = m_settings.status;
         m_currency = m_settings.currency;
         m_time = 0;
@@ -461,7 +653,22 @@ private:
         std::string url = std::string("https://www.pathofexile.com/trade2/") + (HasOffers() ? "exchange" : "search") + "/poe2/" + UrlEncode(league);
         if (same) url += "/" + UrlEncode(state.queryId);
         else if (!HasOffers()) url += "?q=" + UrlEncode(Query());
+        OpenUrl(url);
+    }
+
+    static void OpenUrl(const std::string& url) {
         ShellExecuteW(nullptr, L"open", std::wstring(url.begin(), url.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    bool CanTravel(const Listing& l) const { return m_settings.travel && !m_session.empty() && l.instant && !l.id.empty(); }
+
+    // A click on a listing: to the seller's hideout, or to the listing on the site.
+    void GoTo(const Listing& l, const SearchState& state) {
+        if (state.exchange || state.query.empty()) return OpenInBrowser(state);
+        if (!CanTravel(l)) return OpenUrl("https://www.pathofexile.com/trade2/search/poe2/" + UrlEncode(state.league) + "?q=" + UrlEncode(SellerQuery(state.query, l.account)));
+        const TravelState last = m_service->Travelling();
+        m_travelling = true;
+        m_service->Travel(state, l, m_session, last.problem == TravelState::Problem::InDemand && last.id == l.id);
     }
 
     // The host's rates, or poe.ninja's while the host has none.
@@ -571,14 +778,31 @@ private:
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
         const float em = ImGui::GetFontSize();
         const float width = (std::min)(em * 27.0f, screen.x);
+        const bool atCursor = m_place && m_settings.place == kCursor;
         if (m_place) {
+            m_place = false;
+            m_holding = !atCursor;
+            m_settled = 0;
+        }
+        if (atCursor) {
             // Beside the cursor, on the side with more room, so the item stays visible.
             const ImVec2 mouse = ImGui::GetIO().MousePos;
             const float all = width + em * kBoundsWidth;
             const float x = mouse.x > screen.x * 0.5f ? mouse.x - all - em * 3.0f : mouse.x + em * 3.0f;
             ImGui::SetNextWindowPos(ImVec2(std::clamp(x, 0.0f, (std::max)(0.0f, screen.x - all)),
                                            std::clamp(mouse.y - em * 8.0f, 0.0f, screen.y * 0.5f)));
-            m_place = false;
+        }
+        // Held in the middle, or at its coordinates, while it grows with the first results. Then it
+        // stays, so that nothing moves under the cursor, or where it is dragged to.
+        if (m_holding) {
+            const bool searching = m_state.status == SearchStatus::Searching;
+            const bool used = m_edit || ((ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
+            const float height = m_window.high.y - m_window.low.y;
+            if (used || (!searching && ++m_settled > 10)) m_holding = false;
+            else if (m_settings.place == kFixed)
+                ImGui::SetNextWindowPos(ImVec2(std::clamp(static_cast<float>(m_settings.x), 0.0f, (std::max)(0.0f, screen.x - width)),
+                                               std::clamp(static_cast<float>(m_settings.y), 0.0f, (std::max)(0.0f, screen.y - height))));
+            else ImGui::SetNextWindowPos(ImVec2(screen.x * 0.5f, screen.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         }
         ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, screen.y * 0.98f));
         m_service->Refresh(m_state, m_stateSeen);
@@ -785,18 +1009,12 @@ private:
     }
 
     void DrawProfiles() {
-        static constexpr struct { Profile profile; const char* label; const char* tip; } kProfiles[] = {
-            { Profile::Base, I18n::Key("profile_base"), I18n::Key("profile_base_tip") },
-            { Profile::Quick, I18n::Key("profile_quick"), I18n::Key("profile_quick_tip") },
-            { Profile::Exact, I18n::Key("profile_exact"), I18n::Key("profile_exact_tip") },
-            { Profile::Broad, I18n::Key("profile_broad"), I18n::Key("profile_broad_tip") },
-        };
         std::vector<std::pair<size_t, std::string>> shown;
         float total = 0.0f;
         const float gap = ImGui::GetFontSize() * 0.9f;
         for (size_t i = 0; i < std::size(kProfiles); ++i) {
-            if (!HasProfile(m_item, kProfiles[i].profile)) continue;
-            const int percent = ProfilePercent(m_item, kProfiles[i].profile, m_settings.percentBelow);
+            if (std::find(m_profiles.begin(), m_profiles.end(), kProfiles[i].profile) == m_profiles.end()) continue;
+            const int percent = ProfilePercent(kProfiles[i].profile, m_margin);
             shown.emplace_back(i, std::string(I18n::Tr(kProfiles[i].label)) + (percent ? " (-" + std::to_string(percent) + "%)" : ""));
             total += Widgets::RadioWidth(shown.back().second.c_str()) + (shown.size() > 1 ? gap : 0.0f);
         }
@@ -816,7 +1034,7 @@ private:
             ImGui::PushID(static_cast<int>(i));
             if (Widgets::Radio("##profile", shown[i].second.c_str(), m_profile == entry.profile)) {
                 m_profile = entry.profile;
-                ApplyProfile(m_item, m_profile, m_settings.percentBelow, m_filters, m_options);
+                ApplyProfile(m_item, m_profile, m_margin, m_filters, m_options);
                 m_changed = true;
                 if (m_settings.searchAtOnce) Search();
             }
@@ -851,34 +1069,141 @@ private:
                          ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
         m_bounds = WindowArea();
         const float box = (width - pad * 3.0f) * 0.5f;
+        TypeKeys();
+        m_editDrawn = false;
         for (const Row& r : m_rows) {
             Filter& f = m_filters[r.filter];
             ImGui::PushID(static_cast<int>(r.filter));
             const float y = r.top + (r.bottom - r.top - em) * 0.5f;
             ImGui::SetCursorScreenPos(ImVec2(x + pad, y));
-            bool changed = Bound("##min", f.minimum, I18n::Tr("limit_min"), f, box);
+            bool changed = Bound("##min", { r.filter, false }, I18n::Tr("limit_min"), box);
             ImGui::SetCursorScreenPos(ImVec2(x + pad * 2.0f + box, y));
-            changed |= Bound("##max", f.maximum, I18n::Tr("limit_max"), f, box);
-            if (changed && !f.enabled) Toggle(f, true);
-            m_changed |= changed;
+            changed |= Bound("##max", { r.filter, true }, I18n::Tr("limit_max"), box);
+            if (changed) Changed(f);
             ImGui::PopID();
         }
+        if (!m_editDrawn) m_edit.reset();   // its line is gone
         ImGui::End();
         ImGui::PopStyleVar();
     }
 
-    // Dragged, not typed: typed keys would also reach the game. An empty box starts at the item's value.
-    static bool Bound(const char* id, std::optional<double>& bound, const char* empty, const Filter& f, float width) {
+    void Changed(Filter& f) {
+        m_changed = true;
+        if (!f.enabled) Toggle(f, true);
+    }
+
+    // ---- Typing into a box. The keys come from ItemCopier, which keeps them from the game.
+
+    struct Box { size_t filter; bool upper; bool operator==(const Box&) const = default; };
+    struct Edit { Box box; std::string text; bool selected; };   // selected: the first key replaces the text
+
+    std::optional<double>& Limit(Box box) { return box.upper ? m_filters[box.filter].maximum : m_filters[box.filter].minimum; }
+
+    void StartEdit(Box box) {
+        const std::optional<double>& limit = Limit(box);
+        m_edit = Edit{ box, limit ? Short(*limit) : std::string(), true };
+    }
+
+    // Takes over what was typed; an empty box is no limit.
+    void EndEdit() {
+        if (!m_edit) return;
+        const Edit edit = *m_edit;
+        m_edit.reset();
+        if (edit.selected) return;   // nothing typed
+        std::optional<double> value;
+        char* end = nullptr;
+        const double typed = std::strtod(edit.text.c_str(), &end);
+        if (end != edit.text.c_str()) value = typed;
+        std::optional<double>& limit = Limit(edit.box);
+        if (limit == value) return;
+        limit = value;
+        Changed(m_filters[edit.box.filter]);
+    }
+
+    void TypeKeys() {
+        for (const int key : m_copier->TakeKeys()) {
+            if (!m_edit) return;
+            std::string& text = m_edit->text;
+            char c = 0;
+            if (key >= '0' && key <= '9') c = static_cast<char>(key);
+            else if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9) c = static_cast<char>('0' + key - VK_NUMPAD0);
+            else if (key == VK_OEM_MINUS || key == VK_SUBTRACT) c = '-';
+            else if (key == VK_OEM_PERIOD || key == VK_OEM_COMMA || key == VK_DECIMAL || key == 0xC2) c = '.';
+
+            if (key == VK_RETURN) {
+                EndEdit();
+                if (m_changed && m_state.status != SearchStatus::Searching && m_state.retryAt <= std::chrono::steady_clock::now()) Search();
+            } else if (key == VK_TAB) {
+                NextBox();
+            } else {
+                if (m_edit->selected || key == VK_DELETE) text.clear();
+                m_edit->selected = false;
+                if (key == VK_BACK && !text.empty()) text.pop_back();
+                const bool fits = c == '-' ? text.empty() : c == '.' ? m_filters[m_edit->box.filter].decimals && text.find('.') == std::string::npos : c != 0;
+                if (fits && text.size() < 7) text += c;
+            }
+        }
+    }
+
+    // From the least to the most, then to the next line.
+    void NextBox() {
+        Box box = m_edit->box;
+        EndEdit();
+        if (!box.upper) return StartEdit({ box.filter, true });
+        const auto it = std::find_if(m_rows.begin(), m_rows.end(), [&](const Row& r) { return r.filter == box.filter; });
+        if (it != m_rows.end() && it + 1 != m_rows.end()) StartEdit({ (it + 1)->filter, false });
+    }
+
+    // Clicked to type, or dragged. An empty box starts at the item's value.
+    bool Bound(const char* id, Box box, const char* empty, float width) {
+        const Filter& f = m_filters[box.filter];
+        std::optional<double>& bound = Limit(box);
+        if (m_edit && m_edit->box == box) {
+            m_editDrawn = true;
+            DrawEdit(id, width);
+            return false;
+        }
         float value = static_cast<float>(bound.value_or(f.value));
         const float speed = (std::max)(f.decimals ? 0.01f : 0.2f, static_cast<float>(std::fabs(f.value)) * 0.005f);
         ImGui::SetNextItemWidth(width);
         ImGui::PushStyleColor(ImGuiCol_Text, !bound ? Widgets::kFaint : f.enabled ? Widgets::kText : Widgets::kDim);
         bool changed = ImGui::DragFloat(id, &value, speed, 0.0f, 0.0f, !bound ? empty : f.decimals ? "%.2f" : "%.0f", ImGuiSliderFlags_NoInput);
         ImGui::PopStyleColor();
+        if (ImGui::IsItemDeactivated() && !ImGui::IsItemDeactivatedAfterEdit() && ImGui::IsItemHovered()) {
+            StartEdit(box);
+            m_editDrawn = true;   // from the next frame on
+        }
         if (changed) bound = f.decimals ? std::round(value * 100.0f) / 100.0 : std::round(value);
         if (bound && ImGui::IsItemClicked(ImGuiMouseButton_Right)) { bound.reset(); changed = true; }
         PluginUi::Tip(I18n::Tr("limit_tip"));
         return changed;
+    }
+
+    void DrawEdit(const char* id, float width) {
+        const float em = ImGui::GetFontSize();
+        const ImVec2 low = ImGui::GetCursorScreenPos(), high(low.x + width, low.y + ImGui::GetFrameHeight());
+        ImGui::InvisibleButton(id, ImVec2(width, high.y - low.y));
+        const bool hovered = ImGui::IsItemHovered();
+        PluginUi::Tip(I18n::Tr("limit_typing_tip"));
+        const std::string text = m_edit->text;
+        const float textWidth = Widgets::Measure(text).x;
+        const ImVec2 at(low.x + (width - textWidth) * 0.5f, low.y);
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(low, high, IM_COL32(10, 9, 8, 255), 3.0f);
+        draw->AddRect(low, high, Widgets::kGold, 3.0f);
+        if (m_edit->selected && !text.empty()) draw->AddRectFilled(ImVec2(at.x - 1.0f, at.y + 1.0f), ImVec2(at.x + textWidth + 1.0f, at.y + em - 1.0f), IM_COL32(70, 92, 140, 255));
+        Widgets::Draw(at, Widgets::kText, text);
+        if (std::fmod(ImGui::GetTime(), 1.0) < 0.6) {
+            const float x = std::floor(at.x + textWidth) + 1.0f;
+            draw->AddLine(ImVec2(x, low.y + 2.0f), ImVec2(x, high.y - 2.0f), Widgets::kText);
+        }
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && hovered) {   // clears, as in the other boxes
+            m_edit->text.clear();
+            m_edit->selected = false;
+            EndEdit();
+        } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !hovered) {
+            EndEdit();
+        }
     }
 
     // ---- Prices ------------------------------------------------------------------------------
@@ -991,6 +1316,7 @@ private:
             ImGui::PopTextWrapPos();
             return;
         }
+        DrawTravel();
         DrawListings(state);
         const bool more = offers ? m_offers < state.listings.size() : state.HasMore();
         if (!more) return;
@@ -1105,10 +1431,11 @@ private:
                 const ImVec2 start = ImGui::GetCursorPos();
                 ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(58, 51, 40, 160));
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 8.0f));   // it reaches half of that further: no gap between rows
-                ImGui::Selectable("##row", false, ImGuiSelectableFlags_SpanAllColumns, ImVec2(0.0f, em));
+                const bool clicked = ImGui::Selectable("##row", false, ImGuiSelectableFlags_SpanAllColumns, ImVec2(0.0f, em));
                 ImGui::PopStyleVar();
                 ImGui::PopStyleColor();
-                if (ImGui::IsItemHovered()) hovered = row;
+                if (ImGui::IsItemHovered()) { hovered = row; ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); }
+                if (clicked) GoTo(l, state);
                 ImGui::SetCursorPos(start);
                 DrawPrice(l, offers);
                 ImGui::TableNextColumn();
@@ -1122,11 +1449,41 @@ private:
             ImGui::EndTable();
         }
         ImGui::PopStyleVar();
-        if (hovered) DrawListing(*hovered);
+        if (hovered) DrawListing(*hovered, offers);
+    }
+
+    static std::string TravelText(const TravelState& t) {
+        using Problem = TravelState::Problem;
+        const char* text = I18n::Tr("travel_working");
+        switch (t.problem) {
+        case Problem::None:     break;
+        case Problem::Session:  text = I18n::Tr("travel_session"); break;
+        case Problem::Gone:     text = I18n::Tr("travel_gone"); break;
+        case Problem::NotInGame: text = I18n::Tr("travel_not_in_game"); break;
+        case Problem::InDemand: text = I18n::Tr("travel_in_demand"); break;
+        case Problem::League:   text = I18n::Tr("travel_league"); break;
+        case Problem::Limited:  text = I18n::Tr("travel_limited"); break;
+        case Problem::Blocked:  text = I18n::Tr("travel_blocked"); break;
+        case Problem::NoAnswer: text = I18n::Tr("travel_no_answer"); break;
+        case Problem::Refused:  text = I18n::Tr("travel_refused"); break;
+        }
+        return t.wait > 0 ? std::string(text) + " " + I18n::TrF("retry_in", { { "seconds", std::to_string(t.wait) } }) : std::string(text);
+    }
+
+    void DrawTravel() const {
+        using Problem = TravelState::Problem;
+        const TravelState t = m_service->Travelling();
+        if (t.status == TravelState::Status::Idle || t.status == TravelState::Status::Done) return;
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, t.problem == Problem::None ? Widgets::kGood : Widgets::kWarn);
+        Show(TravelText(t));
+        ImGui::PopStyleColor();
+        if (t.problem == Problem::Refused && !t.detail.empty()) ImGui::TextDisabled("%s", t.detail.c_str());
+        ImGui::PopTextWrapPos();
     }
 
     // The listed item itself, beside the cursor.
-    void DrawListing(const Listing& l) const {
+    void DrawListing(const Listing& l, bool offer) const {
         using namespace Widgets;
         const float em = ImGui::GetFontSize();
         ImGui::BeginTooltip();
@@ -1155,6 +1512,9 @@ private:
         }
         if (l.corrupted) line(I18n::Tr("item_corrupted"), kBad);
         line(l.account + " - " + (l.instant ? I18n::Tr("listing_instant") : l.online ? I18n::Tr("listing_online") : I18n::Tr("listing_offline")), kFaint);
+        if (const TravelState t = m_service->Travelling(); !l.id.empty() && t.id == l.id && t.status != TravelState::Status::Idle)
+            line(TravelText(t), t.problem == TravelState::Problem::None ? kGood : kWarn);
+        else line(I18n::Tr(offer ? I18n::Key("click_exchange") : CanTravel(l) ? I18n::Key("click_travel") : I18n::Key("click_site")), kGold);
         ImGui::EndGroup();
         ImGui::EndTooltip();
     }
@@ -1173,7 +1533,15 @@ private:
     struct Row { size_t filter; float top, bottom; };
 
     bool m_open = false;
-    bool m_place = false;                  // put the window beside the cursor on the next frame
+    bool m_place = false;                  // the window goes to its place on the next frame
+    bool m_holding = false;                // and is held there
+    int  m_settled = 0;                    // frames since the results came
+    std::string m_session;                 // the login for the travel; empty without one
+    std::string m_sessionTyped;
+    const char* m_sessionProblem = nullptr;
+    bool m_travelling = false;             // to the seller of a listing on the screen
+    std::optional<Edit> m_edit;            // the box typed into
+    bool m_editDrawn = false;
     bool m_mouseWasDown = false;
     bool m_showMinor = false;
     Area m_window{}, m_bounds{};           // the two windows on the last frame
@@ -1192,7 +1560,9 @@ private:
     bool m_repairSeen = false;
     std::vector<Filter> m_filters;
     SearchOptions m_options;
+    std::vector<Profile> m_profiles;       // those the item has
     Profile m_profile = Profile::Quick;
+    int m_margin = 10;                     // percent, of the item's template
     int m_status = 0, m_currency = 0, m_time = 0;   // indexes of kStatusIds, kCurrencyIds, kTimeIds
     bool m_changed = false;                // since the last search
     bool m_hostPriceRead = false;
@@ -1207,6 +1577,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 PSDK_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.2.0",
+    "1.3.0",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

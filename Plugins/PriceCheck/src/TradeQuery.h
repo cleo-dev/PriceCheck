@@ -45,16 +45,16 @@ double WorseBy(double value, double percent, bool upperBound, bool decimals);
 // Ready-made searches. For a unique, whose modifiers are the same on every copy, Quick searches
 // the name only and Broad its rolls.
 enum class Profile {
-    Quick,   // the modifiers that matter, a little below the item's values; most of them needed
+    Quick,   // the modifiers that matter at the item's own values; most of them needed
     Exact,   // everything at the item's own values
-    Broad,   // like Quick, further below and half of the modifiers needed
+    Broad,   // like Quick, but below the item's values
     Base,    // an item to craft on: base, item level, sockets and rarity
 };
 
 std::vector<Filter> BuildFilters(const Item& item);                 // nothing enabled yet
 bool    HasProfile(const Item& item, Profile profile);
 Profile DefaultProfile(const Item& item);
-int     ProfilePercent(const Item& item, Profile profile, int percentBelow);   // how far below it searches
+int     ProfilePercent(Profile profile, int percentBelow);          // how far below it searches
 void    ApplyProfile(const Item& item, Profile profile, int percentBelow, std::vector<Filter>& filters,
                      SearchOptions& options);                       // keeps status, currency and time
 

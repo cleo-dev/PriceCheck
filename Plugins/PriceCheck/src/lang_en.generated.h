@@ -115,6 +115,8 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "settings_place", "Window position" },
     { "settings_place_corner", "X, Y" },
     { "settings_place_corner_tip", "The window's top left corner, in pixels. It is always kept on the screen." },
+    { "settings_place_lock", "Lock the window" },
+    { "settings_place_lock_tip", "The window cannot be dragged with the mouse. It opens where you chose above and stays there." },
     { "settings_place_use", "Use the window's last place" },
     { "settings_place_use_tip", "Open a price check, drag the window to where you want it, then press this." },
     { "settings_place_where", "Opens" },

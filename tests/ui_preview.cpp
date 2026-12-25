@@ -338,6 +338,29 @@ int main(int argc, char** argv) {
         ImGui::EndFrame();
         plugin.m_settings.showMinor = false;
     }
+    {
+        const bool search = std::exchange(plugin.m_settings.searchAtOnce, false);
+        const auto dragged = [&](bool locked) {   // by its title
+            plugin.m_settings.locked = locked;
+            plugin.Open(text);
+            for (int i = 0; i < 100 && (i < 20 || plugin.m_naming || plugin.m_holding); ++i) { frames(1, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(10); }
+            const ImVec2 from = plugin.m_window.low;
+            const auto mouse = [&](float x, float y, int button, bool down) {
+                io.AddMousePosEvent(from.x + x, from.y + y);
+                if (button >= 0) io.AddMouseButtonEvent(button, down);
+                for (int i = 0; i < 3; ++i) { io.DeltaTime = 1.0f / 60.0f; ImGui::NewFrame(); plugin.DrawUI(); ImGui::EndFrame(); }
+            };
+            mouse(20.0f, 14.0f, -1, false);
+            mouse(20.0f, 14.0f, 0, true);
+            mouse(-20.0f, 14.0f, -1, true);
+            mouse(-20.0f, 14.0f, 0, false);
+            return from.x - plugin.m_window.low.x;
+        };
+        expect(std::fabs(dragged(false) - 40.0f) < 1.0f, "the window can be dragged");
+        expect(dragged(true) == 0.0f, "a locked window cannot");
+        plugin.m_settings.locked = false;
+        plugin.m_settings.searchAtOnce = search;
+    }
     if (!failed) std::puts("clicks: all passed");
 
     frames(4, [&] {

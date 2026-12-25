@@ -11,7 +11,7 @@ Plugin de preços para Path of Exile 2: aperte **Alt+E** com o cursor sobre um i
 - **O cartão do item é a busca**: clique numa linha para incluí-la ou tirá-la da busca e clique no mínimo ou no máximo ao lado para digitar um número, ou arraste. Tiers, prefixos, sufixos e rolagens aparecem à esquerda. Os mods ocultos (runas, o que um total já soma, nível exigido) ficam a um clique, ou sempre visíveis se você ligar isso nas configurações.
 - **Templates**: ampla (-10%), base para craft, preço rápido e busca exata. As configurações definem com qual delas os itens únicos, raros, mágicos e normais abrem, e a margem.
 - **Ir ao vendedor**: um clique no anúncio o abre no site de trade ou leva seu personagem ao esconderijo do vendedor (desligado por padrão, veja abaixo).
-- A janela abre no meio da tela, ao lado do cursor ou nas coordenadas que você escolher.
+- A janela abre no meio da tela, ao lado do cursor ou nas coordenadas que você escolher. Dá para travá-la ali, para que o mouse não a arraste.
 - Também entram na busca, com um clique: prefixos e sufixos vazios, o que a waystone dá, fraturado, santificado, espelhado e corrompido duas vezes.
 - Imagens do item e das moedas, do servidor de imagens do próprio jogo.
 - Filtre os anúncios por moeda, tipo de venda e data, ou abra a mesma busca no site.

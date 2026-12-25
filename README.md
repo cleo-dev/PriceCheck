@@ -11,7 +11,7 @@ A price check plugin for Path of Exile 2: press **Alt+E** with the cursor on an 
 - **The item card is the search**: click a line to take it into the search or out of it, and click the minimum or maximum beside it to type a number, or drag it. Tiers, prefixes, suffixes and rolls are shown at the left. Hidden mods (runes, what a total already counts, the required level) are one click away, or always shown if you turn that on in the settings.
 - **Templates**: broad (-10%), crafting base, quick price and exact match. The settings choose which one uniques, rares, magic and normal items open with, and the margin.
 - **Go to the seller**: a click on a listing opens it on the trade site, or takes your character to the seller's hideout (off by default, see below).
-- The window opens in the middle of the screen, beside the cursor or at coordinates of your choice.
+- The window opens in the middle of the screen, beside the cursor or at coordinates of your choice. It can be locked there, so that the mouse does not drag it.
 - Also searched, when you click them: empty prefixes and suffixes, what a waystone gives, fractured, sanctified, mirrored and twice corrupted.
 - Pictures of the item and of currencies, from the game's own image server.
 - Filter the listings by currency, kind of sale and age, or open the same search on the site.

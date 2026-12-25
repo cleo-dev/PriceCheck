@@ -1,4 +1,1 @@
-- Fixed: the game's item tooltip could stay on the screen after the price check window was closed.
-- Unidentified uniques are recognised by their art, in your inventory and in the open stash, and searched for by name. Another one is a click away.
-- When one is not recognised (on the ground, for example), the list of possible uniques shows their pictures.
-- New option: always show hidden mods.
+- New option: lock the window, so that the mouse cannot drag it (settings, Window position).

@@ -166,6 +166,8 @@
   "settings_place_corner_tip": "O canto superior esquerdo da janela, em pixels. Ela sempre fica dentro da tela.",
   "settings_place_use": "Usar o último lugar da janela",
   "settings_place_use_tip": "Abra uma consulta, arraste a janela até o lugar desejado e depois aperte aqui.",
+  "settings_place_lock": "Travar a janela",
+  "settings_place_lock_tip": "A janela não pode ser arrastada com o mouse. Ela abre no lugar escolhido acima e fica ali.",
   "settings_travel": "Viagem ao vendedor",
   "settings_travel_help": "Um clique em um anúncio de compra instantânea leva seu personagem ao esconderijo do vendedor, como o botão do próprio site. Lá, você mesmo compra o item. Desligado, ou sem login, o clique abre o anúncio no site.",
   "settings_travel_on": "Viajar com um clique",

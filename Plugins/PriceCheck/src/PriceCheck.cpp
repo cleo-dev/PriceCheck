@@ -171,6 +171,7 @@ struct Settings {
     std::array<Template, kKinds> templates = std::to_array(kTemplates);
     int  place = kCenter;              // of the window: index of kPlaceIds
     int  x = 100, y = 100;             // of its corner, when fixed
+    bool locked = false;               // the mouse cannot drag it
     bool travel = false;               // a click on a listing goes to the seller, with the player's login
     bool searchAtOnce = true;
     bool showMinor = false;            // the hidden mods from the start
@@ -322,7 +323,7 @@ public:
                       { "shift", m_settings.shift }, { "league", m_settings.league },
                       { "status", kStatusIds[m_settings.status] },
                       { "currency", kCurrencyIds[m_settings.currency] }, { "templates", templates },
-                      { "place", kPlaceIds[m_settings.place] }, { "x", m_settings.x }, { "y", m_settings.y }, { "travel", m_settings.travel },
+                      { "place", kPlaceIds[m_settings.place] }, { "x", m_settings.x }, { "y", m_settings.y }, { "locked", m_settings.locked }, { "travel", m_settings.travel },
                       { "searchAtOnce", m_settings.searchAtOnce }, { "showHiddenMods", m_settings.showMinor }, { "opacity", m_settings.opacity },
                       { "pictures", m_settings.pictures }, { "updates", m_settings.updates } }.dump(2));
     }
@@ -382,6 +383,7 @@ private:
         get("place", place);
         get("x", s.x);
         get("y", s.y);
+        get("locked", s.locked);
         get("travel", s.travel);
         get("searchAtOnce", s.searchAtOnce);
         get("showHiddenMods", s.showMinor);
@@ -503,6 +505,7 @@ private:
         }
         ImGui::EndDisabled();
         PluginUi::Tip(I18n::Tr("settings_place_use_tip"));
+        changed |= PluginUi::Check(I18n::Tr("settings_place_lock"), "locked", &m_settings.locked, I18n::Tr("settings_place_lock_tip"));
         return changed;
     }
 
@@ -869,7 +872,8 @@ private:
         }
         m_rows.clear();
         ImGui::Begin("###priceCheck", nullptr,
-                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings);
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings |
+                         (m_settings.locked ? ImGuiWindowFlags_NoMove : ImGuiWindowFlags_None));
         DrawTitle(state);
         if (m_problem) {
             ImGui::PushTextWrapPos(0.0f);
@@ -1646,6 +1650,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 PSDK_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.4.0",
+    "1.4.1",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

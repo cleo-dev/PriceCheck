@@ -166,6 +166,8 @@
   "settings_place_corner_tip": "The window's top left corner, in pixels. It is always kept on the screen.",
   "settings_place_use": "Use the window's last place",
   "settings_place_use_tip": "Open a price check, drag the window to where you want it, then press this.",
+  "settings_place_lock": "Lock the window",
+  "settings_place_lock_tip": "The window cannot be dragged with the mouse. It opens where you chose above and stays there.",
   "settings_travel": "Travel to the seller",
   "settings_travel_help": "A click on an instant buyout listing takes your character to the seller's hideout, as the trade site's own button does. You buy the item there yourself. Off, or without a login, a click opens the listing on the site.",
   "settings_travel_on": "Travel on a click",

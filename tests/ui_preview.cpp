@@ -68,6 +68,20 @@ static const Pixels& ReadTexture(ImTextureID id) {
     return p;
 }
 
+// What the host's inventory reads: one tab with cells of 50 pixels at 100, 100.
+static std::vector<InventoryItemAbi> g_items;
+static InventoryItemAbi Cell(int x, const char* unique, int level) {
+    InventoryItemAbi i{};
+    i.slot_x = x;
+    i.width = i.height = 1;
+    i.rarity = 3;
+    i.item_level = level;
+    i.is_corrupted = 1;
+    i.base_type_name_addr = reinterpret_cast<uintptr_t>("Diamond");
+    i.unique_name_addr = reinterpret_cast<uintptr_t>(unique);
+    return i;
+}
+
 static void Render(const std::string& path) {
     ImGui::Render();
     std::vector<float> image(static_cast<size_t>(kWidth) * kHeight * 3, 0.16f);
@@ -139,6 +153,21 @@ int main(int argc, char** argv) {
     host.prices.get_rates = [](float* divine, float* exalted) { *divine = 60.0f; *exalted = 0.2f; };
     host.prices.get_status = [](PriceStatusAbi* s) { *s = {}; s->loaded = 1; };
     host.prices.lookup_price = [](const char*, PriceResultAbi* r) { *r = {}; r->found = 1; r->chaos = 0.05f; return 1; };
+    host.memory.read_string = [](uintptr_t address, char* out, size_t size) -> size_t {
+        const char* text = reinterpret_cast<const char*>(address);
+        if (out) std::snprintf(out, size, "%s", text);
+        return std::strlen(text) + 1;
+    };
+    host.inventory.scan = [](int32_t) {};
+    host.inventory.enumerate = [](PsdkInventoryVisitorFn visit, void* data) {
+        InventoryAbi tab{};
+        tab.inventory_id = 1;
+        tab.grid_screen_x = tab.grid_screen_y = 100.0f;
+        tab.cell_size = 50.0f;
+        tab.grid_valid = 1;
+        visit(&tab, data);
+    };
+    host.inventory.enumerate_items = [](int32_t, PsdkInventoryItemVisitorFn visit, void* data) { for (const auto& i : g_items) visit(&i, data); };
     host.get_ui_language = [](char* out, int32_t size, uint64_t* revision) -> int32_t {
         if (revision) *revision = 1;
         return std::snprintf(out, static_cast<size_t>(size), "pt_BR");
@@ -167,7 +196,7 @@ int main(int argc, char** argv) {
     if (plugin.HasOffers()) plugin.Search();
     {
         do { frames(4, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(50); }
-        while (plugin.m_service->State().status == SearchStatus::Searching);
+        while (plugin.m_naming || plugin.m_service->State().status == SearchStatus::Searching);
         for (int i = 0; i < 30; ++i) { frames(4, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(100); }   // pictures, trends
         frames(4, [&] { plugin.DrawUI(); });
     }
@@ -268,6 +297,46 @@ int main(int argc, char** argv) {
         plugin.m_service->ForgetTravel();
         plugin.m_settings.travel = false;
         plugin.m_session.clear();
+    }
+    if (!plugin.m_uniques.empty()) {   // without a search: only the name matters here
+        plugin.m_settings.searchAtOnce = false;
+        const auto open = [&](int cell) {
+            plugin.m_copier->m_pressedAt = POINT{ 100 + cell * 50 + 20, 120 };
+            plugin.Open(text);
+            for (int i = 0; i < 100 && plugin.m_naming; ++i) { frames(2, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(10); }
+            return plugin.m_options.uniqueName;
+        };
+        g_items = { Cell(0, "The Adorned", 82), Cell(1, "From Nothing", 82), Cell(2, "Megalomaniac", 80), Cell(3, "Headhunter", 82), Cell(4, "Megalomaniac", 82) };
+        g_items[4].is_identified = 1;
+        expect(open(1) == "From Nothing" && plugin.m_recognised, "an unidentified unique is recognised under the cursor");
+        frames(4, [&] { plugin.DrawUI(); });
+        Render(std::string(argv[3]) + "_recognised.bmp");
+        ImGui::EndFrame();
+        expect(open(0) == "The Adorned", "and its neighbour is another one");
+        expect(open(2).empty() && !plugin.m_recognised, "another item level is another item");
+        expect(open(3).empty(), "a unique of another base is refused");
+        expect(open(4).empty(), "an identified one is not the item");
+        expect(open(7).empty() && !plugin.m_naming, "nothing under the cursor leaves the choice to the player");
+        g_items.clear();
+        plugin.m_settings.searchAtOnce = true;
+    }
+    {
+        const auto drawn = [&](bool show) {
+            plugin.m_settings.showMinor = show;
+            const bool search = std::exchange(plugin.m_settings.searchAtOnce, false);
+            plugin.Open(text);
+            frames(4, [&] { plugin.DrawUI(); }); ImGui::EndFrame();
+            plugin.m_settings.searchAtOnce = search;
+            return plugin.m_rows.size();
+        };
+        const size_t hidden = drawn(false), shown = drawn(true);
+        const auto extra = std::count_if(plugin.m_filters.begin(), plugin.m_filters.end(), [](const Filter& f) { return f.minor && !f.enabled && !f.id.empty() && f.hasValue; });
+        expect(shown == hidden + static_cast<size_t>(extra), "the option shows every hidden mod");
+        std::printf("hidden mods: %zu lines without, %zu with\n", hidden, shown);
+        frames(4, [&] { plugin.DrawUI(); });
+        Render(std::string(argv[3]) + "_hidden.bmp");
+        ImGui::EndFrame();
+        plugin.m_settings.showMinor = false;
     }
     if (!failed) std::puts("clicks: all passed");
 

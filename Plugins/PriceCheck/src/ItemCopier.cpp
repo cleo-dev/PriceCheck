@@ -93,17 +93,27 @@ std::string ReadText(HWND owner) {
 
 bool IsDown(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
 
+INPUT KeyInput(WORD vk, bool up) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = vk;
+    input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    input.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (vk == VK_RMENU || vk == VK_RCONTROL ? KEYEVENTF_EXTENDEDKEY : 0);
+    return input;
+}
+
+// The modifiers the player holds, left and right told apart.
+std::vector<WORD> HeldModifiers() {
+    std::vector<WORD> held;
+    for (const WORD vk : { VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT })
+        if (IsDown(vk)) held.push_back(vk);
+    return held;
+}
+
 // Ctrl+Alt+C around the modifiers the player still holds from the hotkey.
 void SendCopyKeys() {
     std::vector<INPUT> inputs;
-    const auto key = [&](WORD vk, bool up) {
-        INPUT input{};
-        input.type = INPUT_KEYBOARD;
-        input.ki.wVk = vk;
-        input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-        input.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
-        inputs.push_back(input);
-    };
+    const auto key = [&](WORD vk, bool up) { inputs.push_back(KeyInput(vk, up)); };
     const bool ctrl = IsDown(VK_CONTROL), alt = IsDown(VK_MENU);
     if (IsDown(VK_SHIFT)) key(VK_SHIFT, true);
     if (!ctrl) key(VK_CONTROL, false);
@@ -174,6 +184,19 @@ std::string ItemCopier::CopyItem() {
     return {};
 }
 
+// Once the player has let go of the hotkey's modifiers, the game gets their release again. Nothing
+// is pressed, and a release the game already had changes nothing.
+void ItemCopier::ReleaseKeys(bool gameInFront) {
+    if (m_release.empty()) return;
+    const bool down = !HeldModifiers().empty();
+    if (!down || GetTickCount64() >= m_heldUntil) m_held = false;
+    if (down || !gameInFront) return;
+    std::vector<INPUT> inputs;
+    for (const WORD vk : m_release) inputs.push_back(KeyInput(vk, true));
+    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    m_release.clear();
+}
+
 void ItemCopier::Run() {
     m_window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     int registeredKey = 0;
@@ -189,6 +212,8 @@ void ItemCopier::Run() {
         DWORD process = 0;
         if (game && front) GetWindowThreadProcessId(front, &process);
         const bool ours = active || (process == GetCurrentProcessId() && !m_paused);
+        if (m_return.exchange(false) && ours && !active) SetForegroundWindow(game);
+        ReleaseKeys(active);
         const int key = active ? m_key.load() : 0;
         const unsigned modifiers = m_modifiers;
         if (key != registeredKey || (key && modifiers != registeredModifiers)) {
@@ -212,8 +237,15 @@ void ItemCopier::Run() {
         }
 
         bool pressed = false;
-        if (!Pump(m_closeKey ? 15 : 50, &pressed)) break;   // an open window may start to take keys
+        if (!Pump(m_closeKey || !m_release.empty() ? 15 : 50, &pressed)) break;   // an open window may start to take keys
         if (!pressed || m_paused) continue;
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        m_pressedAt = cursor;
+        m_release = HeldModifiers();
+        m_held = !m_release.empty();
+        m_heldUntil = GetTickCount64() + 1000;
+        if (m_release.empty()) m_release.push_back(VK_LMENU);   // let go already; the copy pressed it
         std::string text = CopyItem();
         std::lock_guard lock(m_mutex);
         m_copy = std::move(text);

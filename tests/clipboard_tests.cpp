@@ -3,6 +3,7 @@
 // that plays the game.
 #include <Windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -19,6 +20,14 @@ static UINT FakeSendInput(UINT count, INPUT* inputs, int) {
     return count;
 }
 #define SendInput FakeSendInput
+static std::atomic<bool> g_alt{ false };          // the player holds the right Alt
+static std::atomic<HWND> g_front{ nullptr };
+static SHORT FakeKeyState(int key) { return static_cast<SHORT>(g_alt && (key == VK_RMENU || key == VK_MENU) ? 0x8000 : 0); }
+static HWND FakeFront() { return g_front; }
+static BOOL FakeSetFront(HWND window) { g_front = window; return TRUE; }
+#define GetAsyncKeyState FakeKeyState
+#define GetForegroundWindow FakeFront
+#define SetForegroundWindow FakeSetFront
 #define private public
 #include "../Plugins/PriceCheck/src/ItemCopier.cpp"
 #undef private
@@ -89,6 +98,39 @@ static int Inside() {
     g_game = [&] { put({ { CF_UNICODETEXT, Wide(L"another program's copy") } }); };
     CHECK(Press(copier).empty());
     CHECK(ReadText(nullptr) == "another program's copy");  // left where it is
+
+    // The game gets the release of the hotkey's Alt, once the player let go and it is in front.
+    const HWND game = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    const auto released = [&](DWORD wait) {
+        Sleep(wait);
+        return g_keys.size() == 1 && g_keys[0].ki.wVk == VK_RMENU && g_keys[0].ki.dwFlags == (KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY);
+    };
+    g_game = [&] { put({ { CF_UNICODETEXT, Wide(std::wstring(kItem, kItem + sizeof(kItem) - 1).c_str()) } }); };
+    copier.SetGameWindow(game);
+    g_front = game;
+    g_alt = true;
+    CHECK(Press(copier) == kItem);
+    CHECK(g_keys.size() == 4 && g_keys[0].ki.wVk == VK_CONTROL && g_keys[3].ki.wVk == VK_CONTROL);   // the held Alt stays down
+    CHECK(copier.KeysHeld() && !released(200));
+    g_alt = false;
+    CHECK(released(200) && !copier.KeysHeld());
+    g_keys.clear();
+    CHECK(!released(200));                                 // once
+
+    g_alt = true;
+    CHECK(Press(copier) == kItem);
+    g_front = window;                                      // our own window took the keyboard
+    g_alt = false;
+    CHECK(!released(200) && !copier.KeysHeld());
+    copier.ReturnToGame();
+    CHECK(released(200) && g_front == game);
+
+    g_alt = true;
+    CHECK(Press(copier) == kItem);
+    Sleep(1100);
+    CHECK(!copier.KeysHeld() && g_keys.size() == 4);       // the window takes the mouse after a second; no release yet
+    g_alt = false;
+    CHECK(released(200));
 
     if (g_gameThread.joinable()) g_gameThread.join();
     std::printf(g_failed ? "%d FAILED\n" : "clipboard: all passed\n", g_failed);

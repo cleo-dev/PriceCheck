@@ -173,6 +173,7 @@ struct Settings {
     int  x = 100, y = 100;             // of its corner, when fixed
     bool travel = false;               // a click on a listing goes to the seller, with the player's login
     bool searchAtOnce = true;
+    bool showMinor = false;            // the hidden mods from the start
     float opacity = 0.95f;
     bool pictures = true;
     bool updates = true;               // of the item data
@@ -218,17 +219,19 @@ public:
         else if (m_open && m_waitingText && m_store->Data()) Open(std::string(*m_waitingText));   // the tables are there now
         const bool escape = m_copier->TakeClose();
         if (escape && m_edit) m_edit.reset();
-        else if (escape || (m_open && ClickedOutside())) m_open = false;
+        else if (escape) Close();
+        else if (m_open && ClickedOutside()) m_open = false;   // the click itself says who gets the keyboard
         const TravelState travel = m_service->Travelling();
         if (travel.status == TravelState::Status::Done) {   // the seller's shop is what matters now
-            if (m_travelling) m_open = false;
+            if (m_travelling) Close();
             m_service->ForgetTravel();
         }
+        if (m_open && m_naming) NameUnique();
         if (m_open) DrawWindow();
         else m_edit.reset();
         m_copier->SetTyping(m_edit.has_value());
         m_copier->SetCloseKey(m_open);
-        ctx()->Overlay.SetWantsOverlayInput(m_open);
+        ctx()->Overlay.SetWantsOverlayInput(m_open && !m_copier->KeysHeld());
     }
 
     void DrawSettings() override {
@@ -274,6 +277,7 @@ public:
         changed |= Check(I18n::Tr("settings_pictures"), "pictures", &m_settings.pictures, I18n::Tr("settings_pictures_tip"));
         changed |= Check(I18n::Tr("settings_search_at_once"), "searchAtOnce", &m_settings.searchAtOnce,
                          I18n::Tr("settings_search_at_once_tip"));
+        changed |= Check(I18n::Tr("settings_show_minor"), "showMinor", &m_settings.showMinor, I18n::Tr("settings_show_minor_tip"));
         EndCard();
 
         ImGui::Spacing();
@@ -319,7 +323,7 @@ public:
                       { "status", kStatusIds[m_settings.status] },
                       { "currency", kCurrencyIds[m_settings.currency] }, { "templates", templates },
                       { "place", kPlaceIds[m_settings.place] }, { "x", m_settings.x }, { "y", m_settings.y }, { "travel", m_settings.travel },
-                      { "searchAtOnce", m_settings.searchAtOnce }, { "opacity", m_settings.opacity },
+                      { "searchAtOnce", m_settings.searchAtOnce }, { "showHiddenMods", m_settings.showMinor }, { "opacity", m_settings.opacity },
                       { "pictures", m_settings.pictures }, { "updates", m_settings.updates } }.dump(2));
     }
 
@@ -380,6 +384,7 @@ private:
         get("y", s.y);
         get("travel", s.travel);
         get("searchAtOnce", s.searchAtOnce);
+        get("showHiddenMods", s.showMinor);
         get("opacity", s.opacity);
         get("pictures", s.pictures);
         get("updates", s.updates);
@@ -574,6 +579,7 @@ private:
         m_open = true;
         m_waitingText.reset();
         m_uniques.clear();
+        m_naming = m_recognised = false;
         m_offers = kPage;
         m_listingIcon.clear();
         m_repairSeen = false;
@@ -607,9 +613,55 @@ private:
         m_currency = m_settings.currency;
         m_time = 0;
         m_changed = false;
-        m_showMinor = false;
+        m_showMinor = m_settings.showMinor;
+        if (!m_uniques.empty()) {   // the search waits for the name
+            m_naming = true;
+            m_namingSince = GetTickCount64();
+            ctx()->Inventory.Scan(-1);
+            return;
+        }
         // What the host prices by name needs no search.
         if (m_settings.searchAtOnce && !HasListedPrice()) Search();
+    }
+
+    void Close() {
+        m_open = false;
+        m_copier->ReturnToGame();
+    }
+
+    // An unidentified unique has no name in its text, but the host tells it by its art. The item is
+    // looked for under the cursor of the press, in the reading asked for by Open(), which takes a
+    // few frames. Without it the window asks the player.
+    void NameUnique() {
+        const ULONGLONG waited = GetTickCount64() - m_namingSince;
+        if (waited < 80) return;
+        std::string name = UniqueAt(m_copier->PressedAt());
+        if (name.empty() && waited < 500) return;
+        m_naming = false;
+        m_recognised = !name.empty();
+        m_options.uniqueName = std::move(name);
+        m_hostPriceRead = false;
+        if (m_settings.searchAtOnce) Search();
+    }
+
+    // The name of the item at a place of the desktop, if it is the one copied; "" otherwise.
+    std::string UniqueAt(POINT at) const {
+        if (const HWND game = ctx()->Game.GetGameWindow()) ScreenToClient(game, &at);
+        const float x = static_cast<float>(at.x), y = static_cast<float>(at.y);
+        for (const PluginSDK::Inventory& inventory : ctx()->Inventory.GetAll()) {
+            for (const PluginSDK::InventoryItem& i : inventory.Items) {
+                const float cell = inventory.Grid.CellSize;
+                if (!i.ScreenValid && !inventory.Grid.Valid) continue;   // not on the screen
+                const float left = i.ScreenValid ? i.ScreenX : inventory.Grid.GridScreenX + static_cast<float>(i.SlotX) * cell;
+                const float top = i.ScreenValid ? i.ScreenY : inventory.Grid.GridScreenY + static_cast<float>(i.SlotY) * cell;
+                const float width = i.ScreenValid ? i.ScreenW : static_cast<float>(i.Width) * cell;
+                const float height = i.ScreenValid ? i.ScreenH : static_cast<float>(i.Height) * cell;
+                if (x < left || y < top || x >= left + width || y >= top + height) continue;
+                if (i.IsIdentified || i.BaseTypeName != m_item.base || i.ItemLevel != m_item.itemLevel || i.IsCorrupted != m_item.corrupted) continue;
+                if (std::find(m_uniques.begin(), m_uniques.end(), i.UniqueName) != m_uniques.end()) return i.UniqueName;
+            }
+        }
+        return {};
     }
 
     bool HasListedPrice() const {
@@ -795,7 +847,7 @@ private:
         // Held in the middle, or at its coordinates, while it grows with the first results. Then it
         // stays, so that nothing moves under the cursor, or where it is dragged to.
         if (m_holding) {
-            const bool searching = m_state.status == SearchStatus::Searching;
+            const bool searching = m_naming || m_state.status == SearchStatus::Searching;
             const bool used = m_edit || ((ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1)) && ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow));
             const float height = m_window.high.y - m_window.low.y;
             if (used || (!searching && ++m_settled > 10)) m_holding = false;
@@ -845,7 +897,7 @@ private:
         Widgets::Centered(std::string(I18n::Tr("window_title")) + (league.empty() ? "" : " (" + league + ")"), Widgets::kDim);
         const ImVec2 next = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos(ImVec2(pos.x + width - ImGui::GetFontSize(), pos.y));
-        if (Widgets::CloseButton()) m_open = false;
+        if (Widgets::CloseButton()) Close();
         ImGui::SetCursorScreenPos(next);
     }
 
@@ -948,25 +1000,39 @@ private:
         EndCard();
     }
 
-    // An unidentified unique: the ones of its base, with their prices.
+    // An unidentified unique: the ones of its base, with their prices. When it was not recognised
+    // their pictures too, to compare with the item in the game.
     void DrawUniques(float center, float width) {
         using namespace Widgets;
         if (m_uniques.empty()) return;
         Rule();
-        Centered(I18n::Tr("which_unique"), kDim, 0.9f);
+        Centered(I18n::Tr(m_recognised ? I18n::Key("unique_recognised") : I18n::Key("which_unique")), kDim, 0.9f);
+        const float em = ImGui::GetFontSize(), box = em * 2.1f;
+        const bool pictures = m_settings.pictures && ctx()->D3DDevice && !m_naming && !m_recognised;
         for (const std::string& name : m_uniques) {
+            const ImVec2 row = ImGui::GetCursorScreenPos();
+            if (pictures) {
+                if (const ItemIcon* icon = m_data->FindIcon('U', name))
+                    if (const Picture* picture = GetPicture(icon->path, box, box)) DrawPicture(*picture, ImVec2(center - em * 8.0f, row.y + box * 0.5f));
+                ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + (box - em) * 0.5f));
+            }
             std::vector<Span> spans{ { name, ImGui::GetColorU32(RarityColor(Rarity::Unique)) } };
             const auto price = ctx()->Prices.LookupPrice(name);
             const std::string text = price.found ? PriceText(price.chaos) : std::string();
             if (!text.empty()) spans.push_back({ "  " + text, kText });
             if (Line(name.c_str(), spans, center, width, m_options.uniqueName == name, true)) {
                 m_options.uniqueName = m_options.uniqueName == name ? "" : name;
+                m_naming = false;
                 m_hostPriceRead = false;
                 m_listingIcon.clear();
                 m_changed = true;
                 if (m_settings.searchAtOnce) Search();
             }
             PluginUi::Tip(I18n::Tr("which_unique_tip"));
+            if (pictures) {
+                ImGui::SetCursorScreenPos(row);
+                ImGui::Dummy(ImVec2(1.0f, box));
+            }
         }
     }
 
@@ -1271,7 +1337,7 @@ private:
     void DrawResults(const SearchState& state) {
         const float em = ImGui::GetFontSize();
         const auto left = std::chrono::ceil<std::chrono::seconds>(state.retryAt - std::chrono::steady_clock::now()).count();
-        const bool searching = state.status == SearchStatus::Searching;
+        const bool searching = state.status == SearchStatus::Searching || (m_naming && m_settings.searchAtOnce);
 
         // "10/4764   Results from pathofexile.com/trade2   [Search]"
         const float width = ImGui::GetContentRegionAvail().x, start = ImGui::GetCursorPosX();
@@ -1553,6 +1619,9 @@ private:
     std::shared_ptr<const GameData> m_data;     // what m_item points into
     Item m_item;
     std::vector<std::string> m_uniques;    // what an unidentified unique can be
+    bool m_naming = false;                 // the host is asked which one it is
+    bool m_recognised = false;             // and knew
+    ULONGLONG m_namingSince = 0;
     SearchState m_state;                   // the service's, as of the last frame
     unsigned m_stateSeen = 0;
     std::string m_listingIcon;             // the item's picture in the listings
@@ -1577,6 +1646,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 PSDK_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.3.0",
+    "1.4.0",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

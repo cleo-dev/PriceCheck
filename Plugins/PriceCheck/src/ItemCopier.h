@@ -3,6 +3,8 @@
 // The hotkey is registered only while the game is in front, so its key reaches neither the game
 // nor other programs then, and stays free everywhere else. On a press the thread sends the game's
 // own copy command (Ctrl+Alt+C), reads the text and puts the previous clipboard content back.
+// Then it tells the game that the hotkey's Alt is up: while the game believes that Alt is held it
+// keeps the item's tooltip locked on the screen, and it can miss the release behind the window.
 #pragma once
 
 #include <Windows.h>
@@ -31,6 +33,14 @@ public:
     void SetTyping(bool typing) { m_typing = typing; }
     std::vector<int> TakeKeys();                                 // virtual keys pressed since the last call
 
+    // The hotkey's Ctrl, Alt or Shift are still down: the window leaves the mouse to the game until
+    // they are up, for a second at most.
+    bool KeysHeld() const { return m_held; }
+    void ReturnToGame() { m_return = true; }                     // the window closed: the game gets the keyboard back
+
+    // Where the cursor was at the last press, on the desktop.
+    POINT PressedAt() const { return m_pressedAt; }
+
     bool HotkeyTaken() const { return m_hotkeyTaken; }           // another program holds it
 
     // The text copied since the last call; empty when a press found no item.
@@ -40,12 +50,17 @@ public:
 private:
     void Run();
     std::string CopyItem();
+    void ReleaseKeys(bool gameInFront);
     bool Pump(DWORD milliseconds, bool* hotkey = nullptr);       // false when stopping
 
     std::atomic<int>      m_key{ 0 };
     std::atomic<unsigned> m_modifiers{ 0 };
     std::atomic<HWND>     m_game{ nullptr };
     std::atomic<bool>     m_paused{ false }, m_closeKey{ false }, m_close{ false }, m_typing{ false }, m_hotkeyTaken{ false };
+    std::atomic<bool>     m_held{ false }, m_return{ false };
+    std::atomic<POINT>    m_pressedAt{ POINT{} };
+    std::vector<WORD>     m_release;                             // the keys whose release the game is still to get
+    ULONGLONG             m_heldUntil = 0;
 
     std::mutex m_mutex;
     std::optional<std::string> m_copy;

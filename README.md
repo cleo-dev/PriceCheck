@@ -7,8 +7,8 @@ A price check plugin for Path of Exile 2: press **Alt+E** with the cursor on an 
 - **Gear, jewels and maps**: searches the trade site for what the item gives and shows the cheapest listings, with an estimate (the median of the first 10). Hold the cursor over a listing to see the item.
 - **Totals**: elemental resistance, life, mana, energy shield and attributes are searched as sums, as buyers do.
 - **Currency, gems and uniques**: shows the poe2scout and poe.ninja prices and the last 7 days. For currency it also shows what sellers offer now, for uniques the listings.
-- **Unidentified uniques**: shows which uniques the base can be, with their prices.
-- **The item card is the search**: click a line to take it into the search or out of it, and click the minimum or maximum beside it to type a number, or drag it. Tiers, prefixes, suffixes and rolls are shown at the left.
+- **Unidentified uniques**: recognised by their art when the item is in your inventory or in the open stash. Otherwise the window shows which uniques the base can be, with their pictures and prices.
+- **The item card is the search**: click a line to take it into the search or out of it, and click the minimum or maximum beside it to type a number, or drag it. Tiers, prefixes, suffixes and rolls are shown at the left. Hidden mods (runes, what a total already counts, the required level) are one click away, or always shown if you turn that on in the settings.
 - **Templates**: broad (-10%), crafting base, quick price and exact match. The settings choose which one uniques, rares, magic and normal items open with, and the margin.
 - **Go to the seller**: a click on a listing opens it on the trade site, or takes your character to the seller's hideout (off by default, see below).
 - The window opens in the middle of the screen, beside the cursor or at coordinates of your choice.
@@ -21,7 +21,7 @@ The game must be in English. The window is in English or Portuguese.
 
 ## How it works
 
-The hotkey exists only while the game is in front. The plugin sends the game's own copy command (Ctrl+Alt+C), reads the item's text and puts back what was on your clipboard. While you type a number into the window, the number keys go to it and not to the game.
+The hotkey exists only while the game is in front. The plugin sends the game's own copy command (Ctrl+Alt+C), reads the item's text and puts back what was on your clipboard. While you type a number into the window, the number keys go to it and not to the game. Once you let go of the hotkey it tells the game again that its Alt is up, because the game keeps an item's tooltip on the screen while it believes that Alt is held.
 
 The search uses the official site's API, without a login (but for the travel below). The site limits searches per internet address: 5 in 10 s, 15 in 1 min, 30 in 5 min and 600 in 6 h. Going over blocks you for a while (30 min for the 5 min limit), so the plugin stops before that and says how long to wait. Other price tools on the same network use up the same limit.
 

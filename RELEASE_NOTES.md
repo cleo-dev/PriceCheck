@@ -1,6 +1,4 @@
-- The minimum and maximum can be typed: click the box. The game does not get those keys.
-- The window opens in the middle of the screen. The settings offer beside the cursor or fixed coordinates.
-- Templates: Broad (-10%), Crafting base, Quick price and Exact match. Choose which one uniques, rares, magic and normal items open with, and the margin.
-- Quick price now uses the item's own values, and Broad starts 10% below. They used to start 10% and 20% below.
-- Click a listing to open it on the trade site.
-- Optional, off by default: a click on an instant buyout listing takes you to the seller's hideout. It needs your trade site login; read the warning in the settings first.
+- Fixed: the game's item tooltip could stay on the screen after the price check window was closed.
+- Unidentified uniques are recognised by their art, in your inventory and in the open stash, and searched for by name. Another one is a click away.
+- When one is not recognised (on the ground, for example), the list of possible uniques shows their pictures.
+- New option: always show hidden mods.

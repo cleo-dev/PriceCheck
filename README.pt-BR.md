@@ -7,8 +7,8 @@ Plugin de preços para Path of Exile 2: aperte **Alt+E** com o cursor sobre um i
 - **Equipamentos, joias e mapas**: busca no site de trade pelo que o item dá e mostra os anúncios mais baratos, com uma estimativa (a mediana dos 10 primeiros). Pare o cursor sobre um anúncio para ver o item.
 - **Totais**: resistência elemental, vida, mana, escudo de energia e atributos são buscados somados, como os compradores fazem.
 - **Moedas, gemas e únicos**: mostra os preços do poe2scout e do poe.ninja e os últimos 7 dias. Para moedas, mostra também o que os vendedores oferecem agora; para únicos, os anúncios.
-- **Únicos não identificados**: mostra quais únicos a base pode ser, com os preços.
-- **O cartão do item é a busca**: clique numa linha para incluí-la ou tirá-la da busca e clique no mínimo ou no máximo ao lado para digitar um número, ou arraste. Tiers, prefixos, sufixos e rolagens aparecem à esquerda.
+- **Únicos não identificados**: reconhecidos pela arte quando o item está no inventário ou no baú aberto. Nos outros casos, a janela mostra quais únicos a base pode ser, com imagens e preços.
+- **O cartão do item é a busca**: clique numa linha para incluí-la ou tirá-la da busca e clique no mínimo ou no máximo ao lado para digitar um número, ou arraste. Tiers, prefixos, sufixos e rolagens aparecem à esquerda. Os mods ocultos (runas, o que um total já soma, nível exigido) ficam a um clique, ou sempre visíveis se você ligar isso nas configurações.
 - **Templates**: ampla (-10%), base para craft, preço rápido e busca exata. As configurações definem com qual delas os itens únicos, raros, mágicos e normais abrem, e a margem.
 - **Ir ao vendedor**: um clique no anúncio o abre no site de trade ou leva seu personagem ao esconderijo do vendedor (desligado por padrão, veja abaixo).
 - A janela abre no meio da tela, ao lado do cursor ou nas coordenadas que você escolher.
@@ -21,7 +21,7 @@ O jogo precisa estar em inglês. A janela aparece em inglês ou português.
 
 ## Como funciona
 
-O atalho só existe enquanto o jogo está em primeiro plano. O plugin manda o comando de copiar do próprio jogo (Ctrl+Alt+C), lê o texto do item e devolve o que estava na sua área de transferência. Enquanto você digita um número na janela, as teclas numéricas vão para ela e não para o jogo.
+O atalho só existe enquanto o jogo está em primeiro plano. O plugin manda o comando de copiar do próprio jogo (Ctrl+Alt+C), lê o texto do item e devolve o que estava na sua área de transferência. Enquanto você digita um número na janela, as teclas numéricas vão para ela e não para o jogo. Quando você solta o atalho, ele avisa de novo ao jogo que o Alt foi solto, porque o jogo mantém o tooltip do item na tela enquanto acha que o Alt está pressionado.
 
 A busca usa a API do site oficial, sem login (fora a viagem, abaixo). O site limita as buscas por endereço de internet: 5 em 10 s, 15 em 1 min, 30 em 5 min e 600 em 6 h. Quem passa disso fica bloqueado por um tempo (30 min no limite de 5 min), então o plugin para antes e avisa quanto falta. Outros programas de preço na mesma rede gastam o mesmo limite.
 

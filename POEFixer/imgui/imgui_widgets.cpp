@@ -6206,7 +6206,7 @@ bool ImGui::ColorPicker4(const char* label, float col[4], ImGuiColorEditFlags fl
     g.NextItemData.ClearFlags();
 
     const float backup_alpha = g.Style.Alpha;
-    // Local patch (1.93.0): only an ACTUALLY disabled block holds a valid DisabledAlphaBackup.
+    // POEFixer local patch (1.93.0): only an ACTUALLY disabled block holds a valid DisabledAlphaBackup.
     // Upstream tests DisabledStackSize, which BeginDisabled(false) also raises: the swatch then drew with
     // a stale or zero alpha (invisible) inside any BeginDisabled(false) scope.
     const bool cancel_disabled_alpha = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
@@ -6613,7 +6613,7 @@ bool ImGui::ColorButton(const char* desc_id, const ImVec4& col, ImGuiColorEditFl
     const bool is_mixed = (g.LastItemData.ItemFlags & ImGuiItemFlags_MixedValue) != 0;
 
     const float backup_alpha = g.Style.Alpha;
-    // Local patch (1.93.0): only an ACTUALLY disabled block holds a valid DisabledAlphaBackup.
+    // POEFixer local patch (1.93.0): only an ACTUALLY disabled block holds a valid DisabledAlphaBackup.
     // Upstream tests DisabledStackSize, which BeginDisabled(false) also raises: the swatch then drew with
     // a stale or zero alpha (invisible) inside any BeginDisabled(false) scope.
     const bool cancel_disabled_alpha = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;

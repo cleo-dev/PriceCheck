@@ -155,8 +155,8 @@ namespace ImGui
 */
 
 //-----------------------------------------------------------------------------
-// Local configuration (carried forward from the 1.92.4 tree; keep when updating Dear ImGui).
-// Shared by the overlay, every plugin and every harness that compiles sdk/imgui.
+// POEFixer local configuration (carried forward from the 1.92.4 tree; keep when updating Dear ImGui).
+// Shared by the overlay, every plugin and every harness that compiles POEFixer/imgui.
 //-----------------------------------------------------------------------------
 #define IMGUI_DEFINE_MATH_OPERATORS
 #define IMGUI_DISABLE_DEMO_WINDOWS                        // ShowDemoWindow()/ShowStyleEditor() are empty (imgui_demo.cpp is not compiled).

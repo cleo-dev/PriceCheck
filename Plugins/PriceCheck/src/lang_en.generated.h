@@ -2,7 +2,7 @@
 // Include it ONCE, in one .cpp, after PluginSDK.h: it registers the plugin's English texts,
 // the fallback of every other language (PluginI18n.h).
 #pragma once
-#ifndef PSDK_PLUGIN_I18N_H
+#ifndef POEFIXER_PLUGIN_I18N_H
 #error "Include PluginSDK.h (or PluginI18n.h) before lang_en.generated.h"
 #endif
 
@@ -134,7 +134,7 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "settings_templates_reset", "Restore defaults" },
     { "settings_updates", "Item data" },
     { "settings_updates_on", "Keep up to date" },
-    { "settings_updates_on_tip", "Gets new modifiers and items twice a day, from the trade site and the project page on GitHub. Damaged files are replaced." },
+    { "settings_updates_on_tip", "Gets the trade site's lists of modifiers, items and currencies twice a day, so a patch's new ones work on its first day. Damaged files are replaced." },
     { "show_minor", "Show hidden mods ({count})" },
     { "show_more", "Show more" },
     { "show_offers", "Show offers" },
@@ -172,8 +172,6 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "updates_checked", "Checked {age} ago" },
     { "updates_in_use", "In use: tables of {date}" },
     { "updates_never", "Not checked yet" },
-    { "updates_new_version", "Version {version} of the plugin is available." },
-    { "updates_open", "Open the download page" },
     { "updates_problem", "The last update failed and will be tried again: {detail}" },
     { "updates_repair", "Repair" },
     { "updates_repair_tip", "Deletes the downloaded data and pictures and gets them again. Your settings stay." },

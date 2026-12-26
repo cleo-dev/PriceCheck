@@ -277,36 +277,31 @@ static void TestRepair() {
     CHECK(RepairQuery(query, "Unknown item base type", "fallback") && query == "fallback" && !RepairQuery(query, "Unknown item base type", "fallback"));
 
     CHECK(Sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    CHECK(IsNewerVersion("1.10.0", "1.9.9") && !IsNewerVersion("1.2.0", "1.2.0") && !IsNewerVersion("abc", "1.0.0"));
     CHECK(ImagePath("https://web.poecdn.com/gen/image/A/b.png") == "/gen/image/A/b.png" && ImagePath("https://evil.example/gen/image/A.png").empty());
 
-    // A cache whose tables do not match their manifest, with damaged official lists.
+    // A cache with the tables that versions up to 1.5.1 downloaded, and a damaged official list.
     const std::filesystem::path bundled = g_repo / "Plugins" / "PriceCheck" / "data", cache = g_repo / "x64" / "tests" / "cache";
     std::filesystem::remove_all(cache);
     for (const char* name : { "stats.json", "items.json", "icons.json" }) WriteFileSafely(cache / "tables" / name, "{\"half\": ");
     WriteFileSafely(cache / "tables" / "manifest.json", R"({"format":1,"date":"2999-01-01","files":{"stats.json":"0","items.json":"0","icons.json":"0"}})");
     WriteFileSafely(cache / "official" / "stats.json", "<html>");
     {
-        DataStore store(bundled, cache, "1.0.0", false);
+        DataStore store(bundled, cache, false);
         for (int i = 0; i < 500 && !store.Data(); ++i) Sleep(10);
         CHECK(store.Data() && store.Data()->FindItem('I', "Divine Orb") && store.Status().problem.empty() && store.Status().date < "2999");
     }
     CHECK(!std::filesystem::exists(cache / "tables") && !std::filesystem::exists(cache / "official" / "stats.json"));
 
-    // A language beside English, asked for later or from the start; downloaded tables without its file.
-    for (const char* name : { "stats.json", "items.json", "icons.json" }) std::filesystem::create_directories(cache / "tables"), std::filesystem::copy_file(bundled / name, cache / "tables" / name);
-    json newer = json::parse(std::ifstream(bundled / "manifest.json", std::ios::binary));
-    newer["date"] = "2999-01-01";
-    WriteFileSafely(cache / "tables" / "manifest.json", newer.dump());
+    // A language beside English, asked for later or from the start.
     for (const std::string start : { "en", "ru" }) {
-        DataStore store(bundled, cache, "1.0.0", false, start);
+        DataStore store(bundled, cache, false, start);
         const auto wait = [&](const std::string& language) {
             for (int i = 0; i < 500 && !(store.Data() && store.Status().language == language); ++i) Sleep(10);
             return store.Data()->Language();
         };
-        CHECK(wait(start) == start && store.Status().date == "2999-01-01");
+        CHECK(wait(start) == start && store.Status().date > "2026" && store.Status().date < "2999");
         store.SetLanguage("ko");
-        CHECK(wait("ko") == "ko" && store.Status().problem.empty() && store.Status().date == "2999-01-01");
+        CHECK(wait("ko") == "ko" && store.Status().problem.empty());
         store.SetLanguage("xx");
         CHECK(wait("xx") == "en" && !store.Status().problem.empty());
     }
@@ -411,23 +406,16 @@ static void TestSite() {
     CHECK(LooksLikeItem("\xE7\x89\xA9\xE5\x93\x81\r\n--------\r\nx") && !LooksLikeItem("a word"));   // an item in Chinese
 }
 
-// Everything but the searches: updates of the tables, week of the prices, pictures.
+// Everything but the searches: the site's lists, week of the prices, pictures.
 static void TestLiveData(const std::string& league) {
     const auto wait = [](const auto& done) { for (int i = 0; i < 400 && !done(); ++i) Sleep(100); return done(); };
     const std::filesystem::path cache = g_repo / "x64" / "tests" / "live";
     std::filesystem::remove_all(cache);
-    // The plugin's own tables, made to look old: the ones of the repository must replace them.
-    const std::filesystem::path old = g_repo / "x64" / "tests" / "old";
-    std::filesystem::remove_all(old);
-    std::filesystem::copy(g_repo / "Plugins" / "PriceCheck" / "data", old);
-    json manifest = json::parse(ReadFile(old / "manifest.json").value_or(""));
-    manifest["date"] = "2000-01-01T00:00";
-    WriteFileSafely(old / "manifest.json", manifest.dump());
-    DataStore store(old, cache, "0.0.1", true);
+    DataStore store(g_repo / "Plugins" / "PriceCheck" / "data", cache, true);
     wait([&] { const DataStatus s = store.Status(); return !s.working && (s.checked || !s.problem.empty()); });
     const DataStatus status = store.Status();
-    std::printf("  live: tables of %s, problem: '%s', plugin %s\n", status.date.c_str(), status.problem.c_str(), status.newVersion.c_str());
-    CHECK(status.problem.empty() && !status.newVersion.empty() && status.date > "2026" && std::filesystem::exists(cache / "tables" / "stats.json"));
+    std::printf("  live: tables of %s, problem: '%s'\n", status.date.c_str(), status.problem.c_str());
+    CHECK(status.problem.empty() && status.date > "2026" && std::filesystem::exists(cache / "official" / "stats.json") && !std::filesystem::exists(cache / "tables"));
     CHECK(store.Data()->SiteKnows("pseudo.pseudo_total_life") && !store.Data()->SiteKnows("explicit.stat_1"));
     CHECK(!store.Data()->CurrencyImage("divine").empty() && store.Data()->CurrencyGroup("divine") == "Currency");
 
@@ -449,12 +437,13 @@ static void TestLiveData(const std::string& league) {
     if (device) device->Release();
 }
 
-static void TestLive() {
+static void TestLive(bool searches) {
     TradeService service(g_repo / "x64" / "tests" / "service");   // kept, so that runs in a row spare the site
     for (int i = 0; i < 100 && service.Leagues().empty(); ++i) Sleep(100);
     const std::vector<std::string> leagues = service.Leagues();
     CHECK(!leagues.empty());
     if (leagues.empty()) return;
+    if (!searches) return TestLiveData(leagues.front());
     std::thread other(TestLiveData, leagues.front());
     for (const char* name : { "MetaSkillGem", "RareMap", "RareWithImplicit" }) {   // few: the site counts them
         Item item = Parse(name);
@@ -496,7 +485,7 @@ static void TestLive() {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::puts("usage: tests <repo> [--verbose | --data | --live | --translated <folder>]"); return 2; }
+    if (argc < 2) { std::puts("usage: tests <repo> [--verbose | --data | --live | --live-data | --translated <folder>]"); return 2; }
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     g_repo = argv[1];
     g_verbose = argc > 2 && std::string(argv[2]) == "--verbose";
@@ -518,7 +507,7 @@ int main(int argc, char** argv) {
         TestLimiter();
         TestAnswers();
         TestSite();
-        if (argc > 2 && std::string(argv[2]) == "--live") TestLive();
+        if (argc > 2 && std::string(argv[2]).starts_with("--live")) TestLive(std::string(argv[2]) == "--live");
     } catch (const std::exception& e) {
         ++g_failed;
         std::printf("FAILED: %s\n", e.what());

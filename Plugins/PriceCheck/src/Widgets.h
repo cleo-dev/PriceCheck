@@ -2,7 +2,7 @@
 // is drawn with shapes and the host's own font, but for the pictures of items (Images.h).
 #pragma once
 
-#include "../../../sdk/imgui/imgui.h"
+#include "../../../POEFixer/imgui/imgui.h"
 
 #include <algorithm>
 #include <cfloat>

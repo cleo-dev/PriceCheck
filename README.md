@@ -31,11 +31,11 @@ The site counts damage and defences as they would be at 20% quality, so the sear
 
 The plugin keeps its item data right by itself:
 
-- Twice a day it gets the trade site's own lists of modifiers, items and currencies, so a patch's new ones work on its first day, and the tables of this repository, which a workflow remakes every day. Of the game's languages it only downloads the one you play in. This can be turned off in the settings.
-- Downloads are checked before use and at every start. A damaged file is deleted and replaced; until then the tables that came with the plugin are used.
+- Twice a day it gets the trade site's own lists of modifiers, items and currencies, so a patch's new ones work on its first day. This can be turned off in the settings. The rest of the item data comes with each version of the plugin; nothing is downloaded from this repository.
+- Downloads are checked before use and at every start. A damaged file is deleted and replaced; until then the data that came with the plugin is used.
 - If the site does not know a part of a search, the plugin leaves that part out, searches again and looks for new data.
 - A league that ended gives way to the current one, a failed request is tried again, and a damaged settings file is set aside.
-- **Repair**, in the settings, deletes everything downloaded and gets it again. The settings also tell when there is a new version of the plugin.
+- **Repair**, in the settings, deletes everything downloaded and gets it again.
 
 ## Build
 
@@ -87,9 +87,13 @@ GitHub Actions compiles and tests every push. A tag `vX.Y.Z`, equal to the versi
 
 | Command | What for |
 |---|---|
-| `tests\run.cmd` | Tests, offline. With `--live` it also uses the trade site, poe.ninja and the image server. |
+| `tests\run.cmd` | Tests, offline. With `--live` it also uses the trade site, poe.ninja and the image server; `--live-data` is the same without searches. |
 | `tests\preview.cmd` | Builds a program that draws the window into images, without the game. |
-| `python tools/build_data.py` | Updates `data/` from Exiled Exchange 2 (the `data` workflow does it every day). |
+| `python tools/build_data.py` | Updates `data/` from Exiled Exchange 2 (the `data` workflow does it every day, for the next version). |
 | `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Remakes the text header after a change to `lang/en.json`. With `--gate` it checks that every language has every text, as GitHub does. |
+
+## License
+
+[MIT](LICENSE). The headers in `POEFixer/plugin_sdk` and `POEFixer/core` belong to their author and are here only to compile the plugin. The work of others in the plugin is listed in [THIRD_PARTY_NOTICES.txt](Plugins/PriceCheck/data/THIRD_PARTY_NOTICES.txt).
 
 This project is not affiliated with Grinding Gear Games.

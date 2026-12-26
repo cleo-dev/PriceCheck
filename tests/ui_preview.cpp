@@ -23,8 +23,8 @@
 #include <unordered_set>
 #include <vector>
 #include <d3d11.h>
-#include "../sdk/plugin_sdk/PluginSDK.h"
-#include "../sdk/plugin_sdk/PluginUi.h"
+#include "../POEFixer/plugin_sdk/PluginSDK.h"
+#include "../POEFixer/plugin_sdk/PluginUi.h"
 #include "../Plugins/PriceCheck/lib/nlohmann/json.hpp"
 
 #define GetAsyncKeyState(key) 0   // not the mouse of whoever is at the computer

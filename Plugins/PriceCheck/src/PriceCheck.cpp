@@ -4,11 +4,11 @@
 // trade site, Trends and Images bring the rest, each on its own thread, and this file draws.
 // Nothing here waits.
 
-#include "../../../sdk/plugin_sdk/PluginSDK.h"
+#include "../../../POEFixer/plugin_sdk/PluginSDK.h"
 #include "lang_en.generated.h"
-#include "../../../sdk/imgui/imgui.h"
-#include "../../../sdk/imgui/IconsFontAwesome6.h"
-#include "../../../sdk/plugin_sdk/PluginUi.h"
+#include "../../../POEFixer/imgui/imgui.h"
+#include "../../../POEFixer/imgui/IconsFontAwesome6.h"
+#include "../../../POEFixer/plugin_sdk/PluginUi.h"
 
 #include "../lib/nlohmann/json.hpp"
 
@@ -196,8 +196,7 @@ public:
         std::error_code error;
         std::filesystem::remove(DirectoryPath() / "config" / "session.bin", error);   // the trade site login that versions up to 1.4.1 could keep
         const std::filesystem::path cache = DirectoryPath() / "cache";
-        m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, PluginSDK_GetInfo()->version, m_settings.updates,
-                                              m_settings.gameLanguage);
+        m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, m_settings.updates, m_settings.gameLanguage);
         m_service = std::make_unique<TradeService>(cache);
         m_trends = std::make_unique<Trends>();
         m_images = std::make_unique<Images>(cache / "images");
@@ -424,11 +423,6 @@ private:
         }
         ImGui::EndDisabled();
         Tip(I18n::Tr("updates_repair_tip"));
-        if (!status.newVersion.empty()) {
-            Hint(I18n::TrF("updates_new_version", { { "version", status.newVersion } }).c_str());
-            if (ImGui::Button(I18n::TrId("updates_open")))
-                ShellExecuteW(nullptr, L"open", L"https://github.com/cleo-dev/PriceCheck/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
-        }
     }
 
     // "Rare    [Broad v]  [-10%]"
@@ -1635,9 +1629,9 @@ extern "C" PLUGIN_API PluginSDK::Plugin* CreatePlugin() { return new PriceCheckP
 
 extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plugin; }
 
-PSDK_PLUGIN_INFO(
+POEFIXER_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.5.1",
+    "1.5.2",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

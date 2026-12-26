@@ -3,7 +3,7 @@
     python tools/plugin_i18n/gen.py <PluginDir>... | --all [--check] [--gate]
 
 A localized plugin keeps one flat JSON file per program language in <PluginDir>/lang/
-(en.json, pt_BR.json, ru.json, ... : the codes of sdk/core/Languages.h, copied below as
+(en.json, pt_BR.json, ru.json, ... : the codes of POEFixer/core/Languages.h, copied below as
 PROGRAM_CODES so this script also runs in a published plugin repository) and compiles its
 English in through a generated header (PluginI18n.h: Tr falls back to it).
 
@@ -26,7 +26,7 @@ English in through a generated header (PluginI18n.h: Tr falls back to it).
                  the {placeholders} of the key's English text.
              A plugin without lang/ (and without Tr calls) passes with a warning line.
 --all takes every folder of Plugins/ that holds a .vcxproj. One line per failure; exit 1 when
-anything failed, 2 on bad usage. PSDK_REPO_ROOT overrides the repository root (tests).
+anything failed, 2 on bad usage. POEFIXER_REPO_ROOT overrides the repository root (tests).
 """
 import argparse
 import json
@@ -35,13 +35,13 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(os.environ.get('PSDK_REPO_ROOT') or Path(__file__).resolve().parents[2])
+ROOT = Path(os.environ.get('POEFIXER_REPO_ROOT') or Path(__file__).resolve().parents[2])
 # The program's UI languages in its selector order: a copy of kProgramLanguages in
-# sdk/core/Languages.h (test_gen.py compares the two), so gen.py needs no host file and works in
-# a published plugin repository. Changed here: without zh_TW, whose items the plugin cannot read;
-# its window is in English there.
+# POEFixer/core/Languages.h (test_gen.py compares the two), so gen.py needs no host file and works in
+# a published plugin repository. Changed here: without zh_TW until its texts exist; the window is in
+# English there.
 PROGRAM_CODES = ('en', 'pt_BR', 'ru', 'th', 'de', 'fr', 'es', 'ja', 'ko')
-LANGUAGES_H = 'sdk/core/Languages.h'
+LANGUAGES_H = 'POEFixer/core/Languages.h'
 HEADER_NAME = 'lang_en.generated.h'
 DYNAMIC_PREFIXES = 'dynamic_prefixes.txt'
 MAX_FILE_BYTES = 1024 * 1024
@@ -149,7 +149,7 @@ def render_header(pairs):
         '// Include it ONCE, in one .cpp, after PluginSDK.h: it registers the plugin\'s English texts,',
         '// the fallback of every other language (PluginI18n.h).',
         '#pragma once',
-        '#ifndef PSDK_PLUGIN_I18N_H',
+        '#ifndef POEFIXER_PLUGIN_I18N_H',
         '#error "Include PluginSDK.h (or PluginI18n.h) before lang_en.generated.h"',
         '#endif',
         '',

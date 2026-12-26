@@ -48,7 +48,7 @@ jobs:
         run: |
           $from = 'x64/Release/Plugins/PriceCheck'
           $to = New-Item -ItemType Directory 'package/Plugins/PriceCheck'
-          Copy-Item "$from/PriceCheck.dll", "$from/lang", "$from/data" $to -Recurse
+          Copy-Item "$from/PriceCheck.dll", "$from/lang", "$from/data", LICENSE $to -Recurse
       - uses: actions/upload-artifact@v4
         with:
           name: PriceCheck

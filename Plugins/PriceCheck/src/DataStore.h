@@ -1,9 +1,9 @@
 // The item tables and what keeps them right without a new version of the plugin:
-//   - the tables that came with the plugin, or newer ones from its repository;
+//   - the tables that came with the plugin;
 //   - over them the trade site's own lists, which have a patch's modifiers on its first day.
-// Of the game's languages beside English only the one in use is loaded and updated.
-// Everything downloaded is checked before use and again at every start. A damaged file is deleted
-// and the tables of the plugin serve until the next download.
+// Of the game's languages beside English only the one in use is loaded.
+// Every downloaded list is checked before use and again at every start. A damaged one is deleted
+// and the tables of the plugin serve alone until the next download.
 #pragma once
 
 #include "GameData.h"
@@ -23,16 +23,14 @@ struct DataStatus {
     std::string language = "en";     // the last one asked for whose loading ended, well or not
     std::time_t checked = 0;         // last complete check; 0 = never
     std::string problem;             // why the last check or the loading failed; "" = fine
-    std::string newVersion;          // of the plugin, when there is one: "1.3.0"
     unsigned    generation = 0;      // moves when other tables came into use
 };
 
 class DataStore {
 public:
     // `bundled` came with the plugin, `cache` is this class's own. Without `updates` nothing is
-    // downloaded, unless there are no tables at all.
-    DataStore(const std::filesystem::path& bundled, const std::filesystem::path& cache, std::string pluginVersion, bool updates,
-              std::string language = "en");
+    // downloaded by itself.
+    DataStore(const std::filesystem::path& bundled, const std::filesystem::path& cache, bool updates, std::string language = "en");
 
     // The tables in use, or nullptr while they load or when there are none. They never change:
     // an update brings another object, so keep this one for as long as something points into it.
@@ -49,13 +47,9 @@ private:
     void Load();
     std::string Language() const;
     void Check(bool force);
-    std::string UpdateTables();      // each returns what went wrong, "" = nothing
-    std::string UpdateOfficial();
-    void UpdateVersion();
-    void SetProblem(const std::string& problem);
+    std::string UpdateOfficial();    // returns what went wrong, "" = nothing
 
     const std::filesystem::path m_bundled, m_cache;
-    const std::string m_version;
     std::atomic<bool> m_updates;
 
     mutable std::mutex m_mutex;
@@ -68,6 +62,3 @@ private:
 
     Worker m_worker;                 // last: its jobs use everything above
 };
-
-// "1.10.0" is newer than "1.9.9"; false for texts that are no versions.
-bool IsNewerVersion(const std::string& candidate, const std::string& current);

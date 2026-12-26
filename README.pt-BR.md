@@ -31,11 +31,11 @@ O site conta dano e defesas como seriam com 20% de qualidade, e a busca faz o me
 
 O plugin mantém os dados dos itens certos sozinho:
 
-- Duas vezes por dia, busca as listas de mods, itens e moedas do próprio site de trade, então as novidades de um patch funcionam no primeiro dia, e as tabelas deste repositório, refeitas todo dia por um workflow. Das línguas do jogo, só baixa a que você usa. Dá para desligar nas configurações.
-- Os downloads são conferidos antes do uso e a cada início. Um arquivo danificado é apagado e trocado; até lá valem as tabelas que vieram com o plugin.
+- Duas vezes por dia, busca as listas de mods, itens e moedas do próprio site de trade, então as novidades de um patch funcionam no primeiro dia. Dá para desligar nas configurações. O resto dos dados dos itens vem em cada versão do plugin; nada é baixado deste repositório.
+- Os downloads são conferidos antes do uso e a cada início. Um arquivo danificado é apagado e trocado; até lá valem os dados que vieram com o plugin.
 - Se o site não conhece uma parte da busca, o plugin tira essa parte, busca de novo e procura dados novos.
 - Uma liga que acabou dá lugar à atual, um pedido que falhou é repetido e um arquivo de configurações danificado é posto de lado.
-- **Reparar**, nas configurações, apaga tudo o que foi baixado e baixa de novo. As configurações também avisam quando há versão nova do plugin.
+- **Reparar**, nas configurações, apaga tudo o que foi baixado e baixa de novo.
 
 ## Compilar
 
@@ -87,9 +87,13 @@ O GitHub Actions compila e testa cada push. Uma tag `vX.Y.Z`, igual à versão e
 
 | Comando | Para quê |
 |---|---|
-| `tests\run.cmd` | Testes, sem internet. Com `--live`, também usa o site de trade, o poe.ninja e o servidor de imagens. |
+| `tests\run.cmd` | Testes, sem internet. Com `--live`, também usa o site de trade, o poe.ninja e o servidor de imagens; `--live-data` faz o mesmo sem buscas. |
 | `tests\preview.cmd` | Compila um programa que desenha a janela em imagens, sem o jogo. |
-| `python tools/build_data.py` | Atualiza `data/` com os dados do Exiled Exchange 2 (o workflow `data` faz isso todo dia). |
+| `python tools/build_data.py` | Atualiza `data/` com os dados do Exiled Exchange 2 (o workflow `data` faz isso todo dia, para a versão seguinte). |
 | `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Refaz o cabeçalho de textos depois de mudar `lang/en.json`. Com `--gate`, confere se todas as línguas têm todos os textos, como o GitHub faz. |
+
+## Licença
+
+[MIT](LICENSE). Os arquivos de `POEFixer/plugin_sdk` e `POEFixer/core` são do autor deles e estão aqui só para compilar o plugin. O trabalho de terceiros usado no plugin está em [THIRD_PARTY_NOTICES.txt](Plugins/PriceCheck/data/THIRD_PARTY_NOTICES.txt).
 
 Este projeto não é afiliado à Grinding Gear Games.

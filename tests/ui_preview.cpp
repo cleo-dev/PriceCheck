@@ -72,6 +72,7 @@ static const Pixels& ReadTexture(ImTextureID id) {
 }
 
 // What the host's inventory reads: one tab with cells of 50 pixels at 100, 100.
+static bool g_automation = false;
 static std::vector<InventoryItemAbi> g_items;
 static InventoryItemAbi Cell(int x, const char* unique, int level) {
     InventoryItemAbi i{};
@@ -170,6 +171,7 @@ int main(int argc, char** argv) {
         if (out) std::snprintf(out, size, "%s", text);
         return std::strlen(text) + 1;
     };
+    host.get_host_automation_active = []() -> int32_t { return g_automation; };
     host.inventory.scan = [](int32_t) {};
     host.inventory.enumerate = [](PsdkInventoryVisitorFn visit, void* data) {
         InventoryAbi tab{};
@@ -315,11 +317,6 @@ int main(int argc, char** argv) {
         if (!f.enabled) click(line);
         expect(f.maximum == 90.0 && !plugin.m_edit && !plugin.m_copier->m_typing, "a click elsewhere keeps the number");
         click(box);
-        type({ '7' });
-        plugin.m_copier->m_close = true;
-        frame(box, -1, false);
-        expect(f.minimum == 42.0 && !plugin.m_edit && plugin.m_open, "Esc leaves the box as it was and the window open");
-        click(box);
         type({ VK_DELETE });
         const ImVec2 upper(plugin.m_bounds.high.x - 30.0f, y);
         click(upper);
@@ -340,20 +337,6 @@ int main(int argc, char** argv) {
     plugin.m_settings.place = kCenter;
     plugin.m_settings.x = plugin.m_settings.y = 100;
     for (int i = 0; i < 100 && plugin.m_state.status != SearchStatus::Done; ++i) { frames(2, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(50); }
-    if (!plugin.m_state.listings.empty()) {
-        plugin.m_service->m_travel.status = TravelState::Status::Failed;
-        plugin.m_service->m_travel.problem = TravelState::Problem::NotInGame;
-        plugin.m_service->m_travel.id = plugin.m_state.listings[plugin.m_state.listings.size() > 6 ? 6 : 0].id;
-        plugin.m_settings.travel = true;
-        plugin.m_session = "x";
-        const ImVec2 mouse(plugin.m_window.low.x + 40.0f, plugin.m_window.high.y - ImGui::GetFontSize() * 4.0f);
-        for (int i = 0; i < 40; ++i) { io.DeltaTime = 1.0f / 60.0f; io.AddMousePosEvent(mouse.x, mouse.y); ImGui::NewFrame(); plugin.DrawUI(); if (i < 39) ImGui::EndFrame(); }
-        Render(std::string(argv[3]) + "_travel.bmp");
-        ImGui::EndFrame();
-        plugin.m_service->ForgetTravel();
-        plugin.m_settings.travel = false;
-        plugin.m_session.clear();
-    }
     if (!plugin.m_uniques.empty()) {   // without a search: only the name matters here
         plugin.m_settings.searchAtOnce = false;
         const auto open = [&](int cell) {
@@ -417,6 +400,14 @@ int main(int argc, char** argv) {
         plugin.m_settings.locked = false;
         plugin.m_settings.searchAtOnce = search;
     }
+    expect(plugin.m_open, "the window is open");
+    g_automation = true;
+    ImGui::NewFrame(); plugin.DrawUI(); ImGui::EndFrame();
+    expect(!plugin.m_open, "it closes when the program takes the mouse");
+    g_automation = false;
+    plugin.Open("\xE7\x89\xA9\r\n--------\r\nx");
+    expect(plugin.m_problem == std::string("problem_not_understood"), "an item in an unknown language says so");
+    plugin.Open(text);
     if (!failed) std::puts("clicks: all passed");
 
     frames(4, [&] {

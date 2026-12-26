@@ -131,7 +131,8 @@ std::vector<Filter> BuildFilters(const Item& item) {
     };
 
     property("type_filters.ilvl", "prop_item_level", item.itemLevel, false);
-    property("equipment_filters.rune_sockets", "prop_sockets", item.sockets, false);
+    if (item.rarity == Rarity::Gem) property("misc_filters.gem_sockets", "prop_gem_sockets", item.sockets, true);
+    else property("equipment_filters.rune_sockets", "prop_sockets", item.sockets, false);
     property("misc_filters.gem_level", "prop_gem_level", item.gemLevel, true);
     property("type_filters.quality", "prop_quality", item.quality, false);
     // A weapon is priced by its damage, whatever modifiers make it.
@@ -265,7 +266,7 @@ int DefaultStatsNeeded(const std::vector<Filter>& filters) {
 
 // Partly met, these are worth nothing: a gem level or a socket less is another item.
 static bool IsWhole(const Filter& f) {
-    return f.id == "type_filters.ilvl" || f.id == "type_filters.quality" || f.id == "misc_filters.gem_level" ||
+    return f.id == "type_filters.ilvl" || f.id == "type_filters.quality" || f.id == "misc_filters.gem_level" || f.id == "misc_filters.gem_sockets" ||
            f.id == "equipment_filters.rune_sockets" || f.id == "map_filters.map_revives" || f.id == "req_filters.lvl" ||
            f.id.starts_with("pseudo.pseudo_number_of_");
 }

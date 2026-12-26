@@ -6,16 +6,16 @@ A price check plugin for Path of Exile 2: press **Alt+E** with the cursor on an 
 
 - **Gear, jewels and maps**: searches the trade site for what the item gives and shows the cheapest listings, with an estimate (the median of the first 10). Hold the cursor over a listing to see the item.
 - **Totals**: elemental resistance, life, mana, energy shield and attributes are searched as sums, as buyers do.
-- **Currency, gems and uniques**: shows the poe2scout and poe.ninja prices and the last 7 days. For currency it also shows what sellers offer now, for uniques the listings.
+- **Currency, gems and uniques**: shows the price known to the program that loads the plugin, the poe.ninja price and the last 7 days. For currency it also shows what sellers offer now, for uniques the listings.
 - **Unidentified uniques**: recognised by their art when the item is in your inventory or in the open stash. Otherwise the window shows which uniques the base can be, with their pictures and prices.
 - **The item card is the search**: click a line to take it into the search or out of it, and click the minimum or maximum beside it to type a number, or drag it. Tiers, prefixes, suffixes and rolls are shown at the left. Hidden mods (runes, what a total already counts, the required level) are one click away, or always shown if you turn that on in the settings.
 - **Templates**: broad (-10%), crafting base, quick price and exact match. The settings choose which one uniques, rares, magic and normal items open with, and the margin.
-- **Go to the seller**: a click on a listing opens it on the trade site, or takes your character to the seller's hideout (off by default, see below).
+- A click on a listing opens that seller's listings on the trade site.
 - The window opens in the middle of the screen, beside the cursor or at coordinates of your choice. It can be locked there, so that the mouse does not drag it.
 - Also searched, when you click them: empty prefixes and suffixes, what a waystone gives, fractured, sanctified, mirrored and twice corrupted.
 - Pictures of the item and of currencies, from the game's own image server.
 - Filter the listings by currency, kind of sale and age, or open the same search on the site.
-- Esc or a click outside closes the window.
+- The X or a click outside closes the window. It also closes when the program that loads the plugin takes the mouse. The plugin never takes Esc, so what other programs do with it keeps working.
 
 The game can be in English, Portuguese (Brazil), Russian, Spanish, Korean, German, French, Japanese or Thai: the plugin tells the language from the item itself, there is nothing to set. The search is the same in all of them, and the listings are in English. The window is in those same languages and follows the language of the program that loads the plugin. Chinese is not supported.
 
@@ -23,17 +23,9 @@ The game can be in English, Portuguese (Brazil), Russian, Spanish, Korean, Germa
 
 The hotkey exists only while the game is in front. The plugin sends the game's own copy command (Ctrl+Alt+C), reads the item's text and puts back what was on your clipboard. While you type a number into the window, the number keys go to it and not to the game. Once you let go of the hotkey it tells the game again that its Alt is up, because the game keeps an item's tooltip on the screen while it believes that Alt is held.
 
-The search uses the official site's API, without a login (but for the travel below). The site limits searches per internet address: 5 in 10 s, 15 in 1 min, 30 in 5 min and 600 in 6 h. Going over blocks you for a while (30 min for the 5 min limit), so the plugin stops before that and says how long to wait. Other price tools on the same network use up the same limit.
+The search uses the API of the official site, pathofexile2.com, without a login: the plugin never asks for one. The names of the leagues come from poe.ninja. The site limits searches per internet address: 5 in 10 s, 15 in 1 min, 30 in 5 min and 600 in 6 h. Going over blocks you for a while (30 min for the 5 min limit), so the plugin stops before that and says how long to wait. Other price tools on the same network use up the same limit.
 
 The site counts damage and defences as they would be at 20% quality, so the search does too ("Q20" in the window).
-
-## Travel to the seller
-
-With "Travel on a click" on, a click on an instant buyout listing does what the site's own "Travel to Hideout" button does. You buy the item there yourself. The game must be running with your character logged in.
-
-- It needs your login to the trade site, the `POESESSID` cookie, which gives access to your account there. It is stored encrypted for your Windows user, sent only to pathofexile.com, and only when you click a listing. **Delete the login** removes it. Never give this value to anyone.
-- One click sends one travel request; nothing is repeated by itself.
-- **Risk**: Grinding Gear Games does not document this part of its site, and its rules do not allow tools to use it without permission. That is why it is off by default. You use it at your own risk.
 
 ## Updates and repair
 

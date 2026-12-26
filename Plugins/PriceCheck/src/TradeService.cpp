@@ -5,6 +5,7 @@
 #include "../lib/nlohmann/json.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <optional>
 
@@ -13,7 +14,7 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 
-constexpr wchar_t kHost[] = L"www.pathofexile.com";
+constexpr wchar_t kHost[] = L"pathofexile2.com";
 constexpr auto kCacheTime = std::chrono::minutes(5);
 constexpr auto kLeagueTime = std::chrono::hours(3);
 constexpr size_t kListings = 10;    // the most ids one fetch takes
@@ -114,8 +115,8 @@ Listing ParseListing(const json& entry) {
     l.corrupted = item.value("corrupted", false);
     for (const json& property : item.value("properties", json::array())) {   // "[Quality]": "+16%"
         const std::string line = PropertyLine(property);
-        if (line.starts_with("Quality") && !property["values"].empty())
-            l.quality = std::atoi(property["values"][0][0].get<std::string>().c_str());
+        const json values = property.value("values", json::array());
+        if (line.starts_with("Quality") && !values.empty()) l.quality = std::atoi(values.at(0).at(0).get<std::string>().c_str());
         if (!line.empty()) l.properties.push_back(line);
     }
     for (const auto& [key, type] : kMods) {
@@ -216,6 +217,18 @@ bool RepairQuery(std::string& query, const std::string& message, const std::stri
 std::vector<std::string> ParseLeagues(const std::string& body) {
     std::vector<std::string> leagues;
     const json answer = json::parse(body, nullptr, false);
+    if (answer.is_object() && answer.contains("economyLeagues") && answer["economyLeagues"].is_array()) {
+        for (const json& league : answer["economyLeagues"]) {
+            if (!league.is_object()) continue;
+            const std::string name = league.value("name", "");
+            // The trade site has no early access leagues.
+            if (name.empty() || name.ends_with("Early Access") || league.value("isPrivate", false)) continue;
+            // The current softcore league is the one poe.ninja follows.
+            if (league.value("indexed", false) && !league.value("hardcore", false)) leagues.insert(leagues.begin(), name);
+            else leagues.push_back(name);
+        }
+        return leagues;
+    }
     if (!answer.is_object() || !answer.contains("result") || !answer["result"].is_array()) return leagues;
     for (const json& league : answer["result"])
         if (league.is_object() && league.value("realm", "") == "poe2")
@@ -231,46 +244,37 @@ std::string SellerQuery(const std::string& query, const std::string& account) {
     return q.dump();
 }
 
-TravelState::Problem ReadTicket(const std::string& body, const std::string& id, std::string& ticket) {
-    const json answer = json::parse(body, nullptr, false);
-    if (!answer.is_object() || !answer.contains("result") || !answer["result"].is_array()) return TravelState::Problem::Refused;
-    for (const json& entry : answer["result"]) {
-        if (!entry.is_object() || entry.value("id", "") != id || !entry.contains("listing")) continue;
-        const json& listing = entry["listing"];
-        if (listing.contains("hideout_token") && listing["hideout_token"].is_string()) ticket = listing["hideout_token"].get<std::string>();
-        if (!ticket.empty()) return TravelState::Problem::None;
-        // A login the site does not take gets the answer of a visitor: the listing without a ticket.
-        return listing.contains("fee") ? TravelState::Problem::Session : TravelState::Problem::Gone;
+// The site packs the query with gzip and Base64 for URLs. This leaves out the compression, which gzip
+// allows: a header, stored blocks, the checksum and the length.
+std::string LinkId(const std::string& query) {
+    const std::string text = json::parse(query).at("query").dump();
+    std::string packed("\x1f\x8b\x08\0\0\0\0\0\0\xff", 10);
+    const auto number = [&](uint32_t n, int bytes) { for (int i = 0; i < bytes; ++i) packed += static_cast<char>(n >> (8 * i) & 255); };
+    for (size_t at = 0; at < text.size(); at += 65535) {
+        const size_t size = (std::min)(text.size() - at, size_t{ 65535 });
+        number(at + size == text.size(), 1);
+        number(static_cast<uint32_t>(size), 2);
+        number(static_cast<uint32_t>(~size), 2);
+        packed.append(text, at, size);
     }
-    return TravelState::Problem::Gone;
-}
+    uint32_t crc = ~0u;
+    for (const char c : text) {
+        crc ^= static_cast<unsigned char>(c);
+        for (int bit = 0; bit < 8; ++bit) crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0u);
+    }
+    number(~crc, 4);
+    number(static_cast<uint32_t>(text.size()), 4);
 
-TravelState ReadTravel(const HttpResponse& r, bool anyway) {
-    using Problem = TravelState::Problem;
-    TravelState t;
-    t.status = TravelState::Status::Failed;
-    const SearchError error = Classify(r, t.detail);
-    if (error == SearchError::None) {
-        const json body = json::parse(r.body, nullptr, false);
-        const bool done = body.is_object() && body.contains("success") && body["success"] == true;
-        if (done) t.status = TravelState::Status::Done;
-        else t.problem = anyway ? Problem::Gone : Problem::InDemand;
-        return t;
+    static constexpr char kLetters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    uint32_t bits = 0;
+    int count = 0;
+    for (const char c : packed) {
+        bits = bits << 8 | static_cast<unsigned char>(c);
+        for (count += 8; count >= 6; count -= 6) out += kLetters[bits >> (count - 6) & 63];
     }
-    switch (error) {
-    case SearchError::Network:     t.problem = Problem::NoAnswer; break;
-    case SearchError::RateLimited:
-        t.problem = Problem::Limited;
-        t.wait = (std::max)(1, std::atoi(Header(r, "retry-after").c_str()));
-        break;
-    case SearchError::Login:       t.problem = Problem::Session; break;
-    case SearchError::Blocked:     t.problem = Problem::Blocked; break;
-    default:
-        // "Invalid query; Your account must be in-game to use this feature", "Resource not found; Item no longer available"
-        t.problem = t.detail.find("same league") != std::string::npos ? Problem::League :
-                    t.detail.find("in-game") != std::string::npos ? Problem::NotInGame : r.status == 404 ? Problem::Gone : Problem::Refused;
-    }
-    return t;
+    if (count > 0) out += kLetters[bits << (6 - count) & 63];
+    return out;
 }
 
 TradeService::TradeService(const std::filesystem::path& cache) : m_leagueFile(cache / "leagues.json") {
@@ -343,99 +347,6 @@ void TradeService::More() {
     });
 }
 
-void TradeService::Travel(const SearchState& search, const Listing& listing, const std::string& session, bool anyway) {
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_travel.status == TravelState::Status::Working) return;
-        m_travel = TravelState();
-        m_travel.status = TravelState::Status::Working;
-        m_travel.id = listing.id;
-    }
-    m_worker.Post([=, this, league = search.league, id = listing.id, query = SellerQuery(search.query, listing.account)] {
-        TravelState t;
-        try {
-            t = RunTravel(league, query, id, session, anyway);
-        } catch (const std::exception&) {   // its text could hold a part of the answer
-            t.status = TravelState::Status::Failed;
-            t.problem = TravelState::Problem::Refused;
-        }
-        t.id = id;
-        std::lock_guard lock(m_mutex);
-        m_travel = t;
-    });
-}
-
-TravelState TradeService::Travelling() const {
-    std::lock_guard lock(m_mutex);
-    return m_travel;
-}
-
-void TradeService::ForgetTravel() {
-    std::lock_guard lock(m_mutex);
-    if (m_travel.status != TravelState::Status::Working) m_travel = TravelState();
-}
-
-// Only a search and a fetch with the login give the ticket, which is good for five minutes: it is
-// asked for on the click. The other searches stay without a login.
-TravelState TradeService::RunTravel(const std::string& league, const std::string& query, const std::string& id, const std::string& session, bool anyway) {
-    using Problem = TravelState::Problem;
-    constexpr unsigned kNoSearch = 0;   // a generation no search on the screen has
-    TravelState failed;
-    failed.status = TravelState::Status::Failed;
-    if (const auto wait = m_travelLimit.Wait(Clock::now()); wait.count() > 0) {
-        failed.problem = Problem::Limited;
-        failed.wait = static_cast<int>(wait.count());
-        return failed;
-    }
-    HttpClient http(kHost, m_worker.Stop(), session);
-    if (m_ticket.id != id || m_ticket.session != session || Clock::now() >= m_ticket.until) {
-        m_ticket = Ticket();
-        SearchState state;
-        const auto ask = [&](RateLimiter& limiter, const std::wstring& path, const std::string* body) -> std::optional<HttpResponse> {
-            auto r = Ask(http, limiter, path, body, state, kNoSearch);
-            if (r && Good(limiter, *r, state, kNoSearch)) return r;
-            failed.detail = state.detail;
-            switch (state.error) {
-            case SearchError::RateLimited:
-                failed.problem = Problem::Limited;
-                failed.wait = (std::max)(1, static_cast<int>(std::chrono::ceil<std::chrono::seconds>(state.retryAt - Clock::now()).count()));
-                break;
-            case SearchError::Login:   failed.problem = Problem::Session; break;
-            case SearchError::Blocked: failed.problem = Problem::Blocked; break;
-            default:                   failed.problem = Problem::Refused; break;
-            }
-            return std::nullopt;
-        };
-        const auto search = ask(m_searchLimit, L"/api/trade2/search/poe2/" + Widen(UrlEncode(league)), &query);
-        if (!search) return failed;
-        const json found = json::parse(search->body);
-        const auto ids = found.at("result").get<std::vector<std::string>>();
-        if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
-            failed.problem = Problem::Gone;
-            return failed;
-        }
-        const std::wstring page = L"/trade2/search/poe2/" + Widen(UrlEncode(league)) + L"/" + Widen(UrlEncode(found.at("id").get<std::string>()));
-        http.SetReferer(page);
-        const auto fetched = ask(m_fetchLimit, L"/api/trade2/fetch/" + Widen(id) + L"?query=" + Widen(UrlEncode(found.at("id").get<std::string>())) + L"&realm=poe2", nullptr);
-        if (!fetched) return failed;
-        std::string text;
-        failed.problem = ReadTicket(fetched->body, id, text);
-        if (failed.problem != Problem::None) return failed;
-        m_ticket = { id, session, text, page, Clock::now() + std::chrono::minutes(4) };   // the site: five
-    }
-    http.SetReferer(m_ticket.page);
-
-    json body{ { "token", m_ticket.text } };
-    if (anyway) body["continue"] = true;
-    m_travelLimit.Sent(Clock::now());
-    const HttpResponse r = http.Post(L"/api/trade2/whisper", body.dump());   // not through Ask, which repeats
-    if (r.ok) UpdateLimits(m_travelLimit, r);
-    const TravelState t = ReadTravel(r, anyway);
-    const bool again = t.problem == Problem::InDemand || t.problem == Problem::NotInGame || t.problem == Problem::League || t.problem == Problem::Limited;
-    if (!again) m_ticket = Ticket();
-    return t;
-}
-
 void TradeService::Reset() {
     std::lock_guard lock(m_mutex);
     ++m_generation;
@@ -470,9 +381,14 @@ void TradeService::Post(unsigned generation, std::function<void(HttpClient&)> jo
 }
 
 void TradeService::LoadLeagues(HttpClient& http) {
-    const HttpResponse r = http.Get(L"/api/trade2/data/leagues");
+    // The site gives its list to those with a login only; poe.ninja has the same leagues.
+    HttpResponse r = http.Get(L"/api/trade/data/leagues");
     std::vector<std::string> leagues;
     if (r.ok && r.status == 200) leagues = ParseLeagues(r.body);
+    if (leagues.empty()) {
+        r = HttpClient(L"poe.ninja", m_worker.Stop()).Get(L"/poe2/api/data/index-state");
+        if (r.ok && r.status == 200) leagues = ParseLeagues(r.body);
+    }
     if (leagues.empty()) {   // the known ones stay; ask again when the site allows it
         const int wait = std::atoi(Header(r, "retry-after").c_str());
         m_leaguesUntil = Clock::now() + std::chrono::seconds(std::clamp(wait, 20, 3600));
@@ -534,7 +450,7 @@ bool TradeService::Fetch(HttpClient& http, SearchState& state, unsigned generati
     const size_t end = (std::min)(state.ids.size(), state.fetched + kListings);
     for (size_t i = state.fetched; i < end; ++i) ids += (ids.empty() ? "" : ",") + state.ids[i];
     if (ids.empty()) return true;
-    const std::wstring path = L"/api/trade2/fetch/" + Widen(ids) + L"?query=" + Widen(UrlEncode(state.queryId));
+    const std::wstring path = L"/api/trade/fetch/" + Widen(ids) + L"?query=" + Widen(UrlEncode(state.queryId)) + L"&realm=poe2";
     const auto r = Ask(http, m_fetchLimit, path, nullptr, state, generation);
     if (!r || !Good(m_fetchLimit, *r, state, generation)) return false;
     if (!ParseListings(r->body, state.listings)) {
@@ -561,7 +477,7 @@ void TradeService::RunSearch(HttpClient& http, const std::string& wanted, std::s
     state.key = state.league + '\n' + query;
     if (FromCache(state.key, generation)) return;
 
-    const std::wstring path = L"/api/trade2/search/poe2/" + Widen(UrlEncode(state.league));
+    const std::wstring path = L"/api/trade/search/poe2/" + Widen(UrlEncode(state.league));
     std::optional<HttpResponse> search;
     while (true) {
         search = Ask(http, m_searchLimit, path, &query, state, generation);
@@ -595,7 +511,7 @@ void TradeService::RunExchange(HttpClient& http, const std::string& wanted, cons
         if (tag != currency) have.push_back(currency);
     const std::string body = json{ { "query", { { "status", { { "option", "online" } } }, { "have", have }, { "want", json::array({ tag }) } } },
                                    { "sort", { { "have", "asc" } } }, { "engine", "new" } }.dump();
-    const auto r = Ask(http, m_exchangeLimit, L"/api/trade2/exchange/poe2/" + Widen(UrlEncode(state.league)), &body, state, generation);
+    const auto r = Ask(http, m_exchangeLimit, L"/api/trade/exchange/poe2/" + Widen(UrlEncode(state.league)), &body, state, generation);
     if (!r || !Good(m_exchangeLimit, *r, state, generation)) return;
     if (!ParseOffers(r->body, state.listings)) {
         state.detail = "unexpected answer";

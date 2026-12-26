@@ -93,7 +93,6 @@
     <ClCompile Include="src\TradeService.cpp" />
     <ClCompile Include="src\ItemCopier.cpp" />
     <ClCompile Include="src\Files.cpp" />
-    <ClCompile Include="src\Session.cpp" />
     <ClCompile Include="src\DataStore.cpp" />
     <ClCompile Include="src\Images.cpp" />
     <ClCompile Include="src\Trends.cpp" />
@@ -117,7 +116,6 @@
     <ClInclude Include="src\Widgets.h" />
     <ClInclude Include="src\Worker.h" />
     <ClInclude Include="src\Files.h" />
-    <ClInclude Include="src\Session.h" />
     <ClInclude Include="src\DataStore.h" />
     <ClInclude Include="src\Images.h" />
     <ClInclude Include="src\Trends.h" />

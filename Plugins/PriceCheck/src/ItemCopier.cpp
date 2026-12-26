@@ -9,7 +9,6 @@
 namespace {
 
 constexpr int kHotkeyId = 1;
-constexpr int kCloseId = 2;
 constexpr int kTypingId = 100;   // and the virtual key
 constexpr int kTypingKeys[] = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
                                 VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_DECIMAL, VK_SUBTRACT, VK_OEM_PERIOD, VK_OEM_COMMA,
@@ -156,7 +155,6 @@ bool ItemCopier::Pump(DWORD milliseconds, bool* hotkey) {
         MSG message;
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_HOTKEY && message.wParam == kHotkeyId && hotkey) *hotkey = true;
-            else if (message.message == WM_HOTKEY && message.wParam == kCloseId) m_close = true;
             else if (message.message == WM_HOTKEY && message.wParam >= kTypingId) {
                 std::lock_guard lock(m_mutex);
                 m_keys.push_back(static_cast<int>(message.wParam) - kTypingId);
@@ -201,7 +199,6 @@ void ItemCopier::Run() {
     m_window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     int registeredKey = 0;
     unsigned registeredModifiers = 0;
-    bool closeRegistered = false;
     std::vector<int> typing;   // the ids registered
 
     while (true) {
@@ -223,11 +220,6 @@ void ItemCopier::Run() {
             registeredKey = registered ? key : 0;   // a refused key is tried again on the next round
             registeredModifiers = modifiers;
         }
-        if (const bool wantClose = ours && m_closeKey; wantClose != closeRegistered) {
-            if (wantClose) closeRegistered = RegisterHotKey(nullptr, kCloseId, MOD_NOREPEAT, VK_ESCAPE) != 0;
-            else { UnregisterHotKey(nullptr, kCloseId); closeRegistered = false; }
-        }
-
         if (const bool wantTyping = ours && m_typing; wantTyping == typing.empty()) {
             for (const int id : typing) UnregisterHotKey(nullptr, id);
             typing.clear();
@@ -237,7 +229,7 @@ void ItemCopier::Run() {
         }
 
         bool pressed = false;
-        if (!Pump(m_closeKey || !m_release.empty() ? 15 : 50, &pressed)) break;   // an open window may start to take keys
+        if (!Pump(m_typing || !m_release.empty() ? 15 : 50, &pressed)) break;
         if (!pressed || m_paused) continue;
         POINT cursor{};
         GetCursorPos(&cursor);
@@ -251,7 +243,6 @@ void ItemCopier::Run() {
         m_copy = std::move(text);
     }
     if (registeredKey) UnregisterHotKey(nullptr, kHotkeyId);
-    if (closeRegistered) UnregisterHotKey(nullptr, kCloseId);
     for (const int id : typing) UnregisterHotKey(nullptr, id);
     if (m_window) DestroyWindow(m_window);
 }

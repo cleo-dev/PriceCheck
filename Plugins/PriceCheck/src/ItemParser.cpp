@@ -415,7 +415,7 @@ void ParseProperty(const std::string& line, const Words& w, Item& item) {
     else if (After(line, w.ward, v)) item.ward = whole();
     else if (After(line, w.block, v)) item.block = whole();
     else if (After(line, w.spirit, v)) item.spirit = whole();
-    else if (After(line, w.sockets, v)) item.sockets = static_cast<int>(std::count(v.begin(), v.end(), 'S'));
+    else if (After(line, w.sockets, v)) item.sockets = static_cast<int>(std::count(v.begin(), v.end(), item.rarity == Rarity::Gem ? 'G' : 'S'));
     else if (After(line, w.gemLevel, v) && item.rarity == Rarity::Gem) item.gemLevel = whole();
     else if (After(line, w.required, v)) { if (v.starts_with(w.level)) item.requiredLevel = whole(); }
     else if (After(line, w.revives, v)) item.revives = whole();
@@ -515,7 +515,8 @@ void Identify(const GameData& data, const std::string& itemClass, const std::str
 
 }  // namespace
 
-bool LooksLikeItem(const std::string& text) { return !LanguageOf(text).empty(); }
+// In a language the plugin does not know, by the lines between its parts.
+bool LooksLikeItem(const std::string& text) { return !LanguageOf(text).empty() || text.find("\n--------") != std::string::npos; }
 
 bool ParseItem(const std::string& text, const GameData& data, Item& item, const std::string& base) {
     item = Item();

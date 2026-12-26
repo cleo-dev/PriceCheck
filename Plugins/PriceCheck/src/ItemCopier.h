@@ -1,5 +1,7 @@
 // The price check hotkey and the copy of the item under the cursor.
 //
+// Esc is never taken: other programs stop what they do with it.
+//
 // The hotkey is registered only while the game is in front, so its key reaches neither the game
 // nor other programs then, and stays free everywhere else. On a press the thread sends the game's
 // own copy command (Ctrl+Alt+C), reads the text and puts the previous clipboard content back.
@@ -26,7 +28,6 @@ public:
     void SetHotkey(int key, unsigned modifiers) { m_key = key; m_modifiers = modifiers; }   // MOD_*; key 0 = off
     void SetGameWindow(HWND window) { m_game = window; }
     void SetPaused(bool paused) { m_paused = paused; }           // no presses are answered
-    void SetCloseKey(bool active) { m_closeKey = active; }       // take Esc for the open window
 
     // While a number is typed into the window its keys come here and not to the game: digits, point,
     // minus, Backspace, Delete, Tab and Enter.
@@ -45,7 +46,6 @@ public:
 
     // The text copied since the last call; empty when a press found no item.
     std::optional<std::string> TakeCopy();
-    bool TakeClose() { return m_close.exchange(false); }         // Esc was pressed
 
 private:
     void Run();
@@ -56,7 +56,7 @@ private:
     std::atomic<int>      m_key{ 0 };
     std::atomic<unsigned> m_modifiers{ 0 };
     std::atomic<HWND>     m_game{ nullptr };
-    std::atomic<bool>     m_paused{ false }, m_closeKey{ false }, m_close{ false }, m_typing{ false }, m_hotkeyTaken{ false };
+    std::atomic<bool>     m_paused{ false }, m_typing{ false }, m_hotkeyTaken{ false };
     std::atomic<bool>     m_held{ false }, m_return{ false };
     std::atomic<POINT>    m_pressedAt{ POINT{} };
     std::vector<WORD>     m_release;                             // the keys whose release the game is still to get

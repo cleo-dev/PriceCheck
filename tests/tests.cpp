@@ -9,7 +9,6 @@
 #include "../Plugins/PriceCheck/src/ItemParser.h"
 #include "../Plugins/PriceCheck/src/RateLimiter.h"
 #include "../Plugins/PriceCheck/src/TradeQuery.h"
-#include "../Plugins/PriceCheck/src/Session.h"
 #include "../Plugins/PriceCheck/src/TradeService.h"
 #include "../Plugins/PriceCheck/src/Trends.h"
 
@@ -383,46 +382,33 @@ static void TestAnswers() {
     CHECK(UrlEncode("Rise of X's") == "Rise%20of%20X%27s");
 }
 
-static void TestTravel() {
-    using Problem = TravelState::Problem;
+static void TestSite() {
+    // A link's end as the site itself packs a query: gzip in Base64 for URLs.
+    CHECK(LinkId(R"({"query":{"type":"Gold Ring"},"sort":{"price":"asc"}})") == "H4sIAAAAAAAA_wEUAOv_eyJ0eXBlIjoiR29sZCBSaW5nIn2qBLkYFAAAAA");
     const json q = json::parse(SellerQuery(R"({"query":{"type":"A","filters":{"trade_filters":{"filters":{"collapse":{"option":"true"},"price":{"option":"divine"}}}}}})", "Se\"ller#1"));
-    const json& filters = q["query"]["filters"]["trade_filters"]["filters"];
-    CHECK(filters["account"]["input"] == "Se\"ller#1" && !filters.contains("collapse") && filters["price"]["option"] == "divine" && q["query"]["type"] == "A");
+    const json& trade = q["query"]["filters"]["trade_filters"]["filters"];
+    CHECK(trade["account"]["input"] == "Se\"ller#1" && !trade.contains("collapse") && trade["price"]["option"] == "divine" && q["query"]["type"] == "A");
     CHECK(json::parse(SellerQuery(R"({"query":{}})", "B"))["query"]["filters"]["trade_filters"]["filters"]["account"]["input"] == "B");
 
-    std::string ticket;
-    CHECK(ReadTicket(R"({"result":[null,{"id":"a","listing":{"fee":1,"hideout_token":"x.y.z"}}]})", "a", ticket) == Problem::None && ticket == "x.y.z");
-    ticket.clear();
-    CHECK(ReadTicket(R"({"result":[{"id":"a","listing":{"fee":1}}]})", "a", ticket) == Problem::Session && ticket.empty());   // as for a visitor
-    CHECK(ReadTicket(R"({"result":[{"id":"b","listing":{"fee":1,"hideout_token":"x"}}]})", "a", ticket) == Problem::Gone && ticket.empty());   // never another listing
-    CHECK(ReadTicket(R"({"result":[null]})", "a", ticket) == Problem::Gone && ReadTicket("<html>", "a", ticket) == Problem::Refused);
+    const std::vector<std::string> leagues = ParseLeagues(R"({"economyLeagues":[{"name":"HC New","hardcore":true,"indexed":true},{"name":"Standard"},
+        {"name":"New","hardcore":false,"indexed":true},{"name":"HC Early Access"},7]})");
+    CHECK((leagues == std::vector<std::string>{ "New", "HC New", "Standard" }));
+    CHECK(ParseLeagues(R"({"error":{"code":8,"message":"Unauthorized"}})").empty());
 
-    const auto read = [](int status, const char* body, bool anyway = false) {
-        HttpResponse r;
-        r.ok = status != 0;
-        r.status = status;
-        r.body = body;
-        r.headers["retry-after"] = "42";
-        return ReadTravel(r, anyway);
-    };
-    CHECK(read(200, R"({"success":true})").status == TravelState::Status::Done);
-    CHECK(read(200, R"({"success":false})").problem == Problem::InDemand && read(200, "{}", true).problem == Problem::Gone);
-    CHECK(read(401, R"({"error":{"code":8,"message":"Unauthorized"}})").problem == Problem::Session && read(403, "").problem == Problem::Blocked);
-    CHECK(read(400, R"({"error":{"message":"You must be online in the same league"}})").problem == Problem::League);
-    // As the site answered on 2026-12-23.
-    CHECK(read(400, R"({"error":{"code":2,"message":"Invalid query; Your account must be in-game to use this feature"}})").problem == Problem::NotInGame);
-    CHECK(read(404, R"({"error":{"code":1,"message":"Resource not found; Item no longer available"}})").problem == Problem::Gone);
-    CHECK(read(404, "").problem == Problem::Gone && read(0, "").problem == Problem::NoAnswer && read(503, "").problem == Problem::Refused);
-    CHECK(read(429, "").problem == Problem::Limited && read(429, "").wait == 42);
+    std::vector<Listing> listings;   // a quality without its value is no reason to stop
+    CHECK(ParseListings(R"({"result":[{"id":"a","listing":{"price":{"amount":2,"currency":"divine"}},"item":{"baseType":"Gold Ring","properties":[
+        {"name":"[Quality]"},{"name":"Quality","values":[]},{"name":"[Quality]","values":[["+16%",1]]}]}}]})", listings));
+    CHECK(listings.size() == 1 && listings[0].quality == 16 && listings[0].amount == 2.0);
 
-    const std::string session = "0123456789abcdef0123456789abcdef";
-    CHECK(CleanSession(" POESESSID=" + session + ";\n") == session && CleanSession(session) == session);
-    CHECK(CleanSession("short").empty() && CleanSession(session + "\r\nX: y").empty() && CleanSession("").empty());
-    const std::filesystem::path file = g_repo / "x64" / "tests" / "session.bin";
-    CHECK(SaveSession(file, session) && LoadSession(file) == session);
-    CHECK(ReadFile(file).value_or("").find(session) == std::string::npos);   // not readable on the disk
-    WriteFileSafely(file, "damaged");
-    CHECK(LoadSession(file).empty() && SaveSession(file, "") && !std::filesystem::exists(file) && SaveSession(file, "") && LoadSession(file).empty());
+    const Item gem = Parse("MetaSkillGem");
+    std::vector<Filter> filters = BuildFilters(gem);
+    const auto sockets = std::find_if(filters.begin(), filters.end(), [](const Filter& f) { return f.id == "misc_filters.gem_sockets"; });
+    CHECK(gem.sockets == 4 && sockets != filters.end() && sockets->usual && sockets->value == 4.0);
+    SearchOptions options;
+    ApplyProfile(gem, Profile::Quick, 10, filters, options);
+    CHECK(json::parse(BuildQuery(gem, filters, options))["query"]["filters"]["misc_filters"]["filters"]["gem_sockets"]["min"] == 4);
+
+    CHECK(LooksLikeItem("\xE7\x89\xA9\xE5\x93\x81\r\n--------\r\nx") && !LooksLikeItem("a word"));   // an item in Chinese
 }
 
 // Everything but the searches: updates of the tables, week of the prices, pictures.
@@ -470,8 +456,9 @@ static void TestLive() {
     CHECK(!leagues.empty());
     if (leagues.empty()) return;
     std::thread other(TestLiveData, leagues.front());
-    for (const char* name : { "RareWithImplicit", "FracturedItem", "UniqueItem", "MagicItem", "RareMap", "WandRareItem" }) {
-        const Item item = Parse(name);
+    for (const char* name : { "MetaSkillGem", "RareMap", "RareWithImplicit" }) {   // few: the site counts them
+        Item item = Parse(name);
+        if (item.rarity == Rarity::Gem) item.base = item.name = "Cast on Critical";   // the sample's gem left the game
         std::vector<Filter> filters = BuildFilters(item);
         SearchOptions options;
         options.status = "any";
@@ -501,26 +488,6 @@ static void TestLive() {
     state = finish();
     std::printf("  live: repaired search: %d repairs, %d found %s\n", state.repairs, state.total, state.detail.c_str());
     CHECK(state.status == SearchStatus::Done && state.repairs == 2 && state.total > 0);
-    // The whole way of a travel up to the ticket, with a login that does not exist: nobody travels.
-    Sleep(2600);
-    {
-        const Item ring = Parse("RareWithImplicit");
-        std::vector<Filter> filters = BuildFilters(ring);
-        SearchOptions options;
-        ApplyProfile(ring, Profile::Broad, 10, filters, options);
-        service.Search("", BuildQuery(ring, filters, options));
-        state = finish();
-        CHECK(!state.listings.empty() && state.listings[0].instant && !state.listings[0].id.empty() && !state.query.empty());
-        if (!state.listings.empty()) {
-            Sleep(2600);
-            service.Travel(state, state.listings[0], std::string(32, '0'), false);
-            TravelState travel;
-            do { Sleep(50); travel = service.Travelling(); } while (travel.status == TravelState::Status::Working);
-            std::printf("  live: travel without a real login: problem %d %s\n", static_cast<int>(travel.problem), travel.detail.c_str());
-            CHECK(travel.status == TravelState::Status::Failed && travel.problem == TravelState::Problem::Session && travel.id == state.listings[0].id);
-            CHECK(service.State().status == SearchStatus::Done);   // the search on the screen stays
-        }
-    }
     service.Exchange("", "chaos");
     state = finish();
     std::printf("  live: exchange: %zu offers %s\n", state.listings.size(), state.detail.c_str());
@@ -550,7 +517,7 @@ int main(int argc, char** argv) {
         TestRepair();
         TestLimiter();
         TestAnswers();
-        TestTravel();
+        TestSite();
         if (argc > 2 && std::string(argv[2]) == "--live") TestLive();
     } catch (const std::exception& e) {
         ++g_failed;

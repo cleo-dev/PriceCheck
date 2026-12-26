@@ -286,9 +286,9 @@ std::string DataStore::UpdateTables() {
 
 std::string DataStore::UpdateOfficial() {
     try {
-        HttpClient http(L"www.pathofexile.com", m_worker.Stop());
+        HttpClient http(L"pathofexile2.com", m_worker.Stop());
         for (const char* name : kOfficial) {
-            const std::string text = Fetch(http, L"/api/trade2/data/" + Wide(name), m_wait);
+            const std::string text = Fetch(http, L"/api/trade/data/" + Wide(name), m_wait);
             GameData scratch;
             MergeOfficial(scratch, name, text);   // throws when it is not that list
             if (!WriteFileSafely(m_cache / "official" / (std::string(name) + ".json"), text))
@@ -296,7 +296,7 @@ std::string DataStore::UpdateOfficial() {
         }
         return {};
     } catch (const std::exception& e) {
-        return std::string("pathofexile.com: ") + e.what();
+        return std::string("pathofexile2.com: ") + e.what();
     }
 }
 

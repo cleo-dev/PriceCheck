@@ -61,7 +61,7 @@ double FirstNumber(std::string_view s) {
         if (after != 3) digits += '.';
         ++i;
     }
-    return digits.empty() ? 0.0 : std::strtod(digits.c_str(), nullptr);
+    return ToNumber(digits).value_or(0.0);
 }
 
 // "27-36 (fire), 9-13 (cold)" -> the sum of the averages.
@@ -123,7 +123,7 @@ std::string ReplaceNumbers(const std::string& line, std::vector<Number>& numbers
         }
         Number n;
         n.text = line.substr(i, end - i);
-        n.value = std::strtod(n.text.c_str(), nullptr);
+        n.value = ToNumber(n.text).value_or(0.0);
         n.decimals = n.text.find('.') != std::string::npos;
         out += '#';
 
@@ -134,8 +134,7 @@ std::string ReplaceNumbers(const std::string& line, std::vector<Number>& numbers
                 if (range.find_first_not_of("0123456789.+-") == std::string::npos) {
                     n.decimals = n.decimals || range.find('.') != std::string::npos;
                     if (const size_t dash = range.find('-', 1); dash != std::string::npos) {
-                        const double a = std::strtod(range.c_str(), nullptr);
-                        const double b = std::strtod(range.c_str() + dash + 1, nullptr);
+                        const double a = ToNumber(range).value_or(0.0), b = ToNumber(std::string_view(range).substr(dash + 1)).value_or(0.0);
                         if (a != b) n.roll = std::clamp((n.value - (std::min)(a, b)) / std::fabs(b - a), 0.0, 1.0);
                     }
                     end = close + 1;
@@ -191,6 +190,7 @@ const StatMatch* ChooseStat(const std::vector<StatMatch>& matches, const std::st
 }
 
 bool MatchStat(std::string line, const std::string& type, const GameData& data, const Item& item, ParsedStat& out) {
+    if (line.find('#') != std::string::npos) return false;   // below it stands for a number; the game writes none
     EraseAll(line, "(...)");
     EraseAll(line, "()");
     std::vector<Number> numbers;
@@ -398,7 +398,7 @@ bool ParseModSection(const Lines& section, const GameData& data, Item& item) {
 
 void ParseProperty(const std::string& line, const Words& w, Item& item) {
     std::string v;
-    const auto whole = [&] { return static_cast<int>(FirstNumber(v)); };
+    const auto whole = [&] { return static_cast<int>((std::min)(FirstNumber(v), 1e9)); };
     if (After(line, w.itemLevel, v)) item.itemLevel = whole();
     else if (line.starts_with(w.quality)) { v = line; item.quality = whole(); }    // "Quality (Cold Modifiers): +20%"
     else if (After(line, w.stackSize, v)) item.stack = (std::max)(1, whole());

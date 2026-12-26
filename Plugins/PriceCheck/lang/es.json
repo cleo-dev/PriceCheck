@@ -35,6 +35,7 @@
   "error_network": "El sitio de comercio no respondió. Comprueba la conexión.",
   "error_leagues": "poe.ninja, que da los nombres de las ligas, no respondió, así que no se conoce la liga actual.",
   "error_rate_limited": "Se alcanzó el límite de búsquedas del sitio de comercio.",
+  "error_held": "El plugin se está conteniendo para que el sitio de comercio no bloquee esta conexión. Otros programas que la usan también cuentan.",
   "error_blocked": "El sitio de comercio bloqueó la búsqueda. Ábrela en el navegador.",
   "error_login": "El sitio de comercio pide iniciar sesión. Abre la búsqueda en el navegador.",
   "error_rejected": "El sitio de comercio rechazó esta búsqueda.",

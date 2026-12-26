@@ -2,7 +2,9 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -52,6 +54,10 @@ struct Words {
 std::string LanguageOf(const std::string& text);
 
 extern const char* const kGameLanguages[9];   // English first
+
+// "+1.5" -> 1.5, by the start of the text; nothing when no number stands there. With a decimal point
+// whatever the locale: the host program can set one that has a comma.
+std::optional<double> ToNumber(std::string_view text);
 
 // A line as the tables have it: plain spaces, no filler, no "<size:37>{...}" markup.
 std::string CleanLine(std::string line);

@@ -37,7 +37,7 @@ public:
     std::shared_ptr<const GameData> Data() const;
     DataStatus Status() const;
 
-    void SetUpdates(bool on) { m_updates = on; }
+    void SetUpdates(bool on);        // turned on, the next CheckIfDue() looks for them
     void SetLanguage(const std::string& code);   // of the game: "ru"; Data() has it a moment later
     void CheckIfDue();               // cheap: call it at any time
     void CheckSoon();                // the trade site refused something: at most once an hour

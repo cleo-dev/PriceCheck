@@ -164,6 +164,66 @@ static std::string FullQuery(const Item& item) {
     return json::parse(BuildQuery(item, filters, options)).dump(1);
 }
 
+// Which way a text says its number goes: 1 up, -1 down, 0 neither or both.
+static int Direction(const std::string& code, std::string text) {
+    struct Words { std::vector<std::string> up, down; };
+    static const std::map<std::string, Words> words{
+        { "en", { { " increased ", " more ", " faster" }, { " reduced ", " less ", " slower" } } },
+        { "pt_BR", { { "aumentad", "% mais" }, { "reduzid", "% menos" } } },
+        { "ru", { { "увелич", "больше", "быстрее" }, { "уменьш", "меньше", "медленнее", "снижен" } } },
+        { "es", { { "aumentad", "% más" }, { "reducid", "% menos" } } },
+        { "ko", { { "증가", "증폭" }, { "감소", "감폭" } } },
+        { "de", { { "erhöht", "% mehr", "schneller" }, { "verringert", "% weniger", "langsamer" } } },
+        { "fr", { { "augmentation", "% plus rapide" }, { "réduction" } } },
+        { "ja", { { "増加", "上昇" }, { "減少", "低下" } } },
+        { "th", { { "เพิ่ม" }, { "ลด" } } },
+    };
+    for (char& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    for (const char* slower : { "mais devagar", "más despacio", "más lent", "plus lent" })   // not a "more"
+        if (const size_t at = text.find(slower); at != std::string::npos) text.replace(at, std::strlen(slower), " slower ");
+    const auto has = [&](const std::vector<std::string>& of) { return std::any_of(of.begin(), of.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; }); };
+    const bool up = has(words.at(code).up), down = text.find(" slower ") != std::string::npos || has(words.at(code).down);
+    return static_cast<int>(up) - static_cast<int>(down);
+}
+
+// Every text of every language goes the way the English ones go: "increased" up, "reduced" negated.
+static void TestSigns() {
+    const std::filesystem::path folder = g_repo / "Plugins" / "PriceCheck" / "data";
+    const auto read = [](const std::filesystem::path& path) { std::ifstream f(path, std::ios::binary); return json::parse(f); };
+    // The game's Thai says "reduced" of the bonus.
+    const std::set<std::string> mistranslated{ "ลดประสิทธิภาพการสำรองพลังวิญญาณของ สกิล #%" };
+    std::map<std::string, int> plain;   // where the number of a stat goes when it is not negated
+    int texts = 0;
+    const auto check = [&](const std::string& code, const std::string& key, const json& matchers) {
+        for (const json& t : matchers) {
+            const std::string text = t[0].get<std::string>();
+            if (text.find('#') == std::string::npos || !t[1].is_null()) continue;
+            const int says = Direction(code, text), expected = plain[key] * (t[2] == 0 ? 1 : -1);
+            if (!says || !expected) continue;
+            ++texts;
+            if ((says == expected) == mistranslated.contains(text)) { ++g_failed; std::printf("%s: wrong sign: %s\n", code.c_str(), text.c_str()); }
+        }
+    };
+    for (const json& s : read(folder / "stats.json")) {
+        std::string lowest = "~";
+        for (const auto& [type, id] : s["t"].items()) lowest = (std::min)(lowest, id.get<std::string>());
+        const std::string key = s["r"].get<std::string>() + lowest;
+        int votes = 0;
+        for (const json& t : s["m"])
+            if (t[1].is_null()) votes += Direction("en", t[0]) * (t[2] == 0 ? 1 : -1);
+        plain[key] = (votes > 0) - (votes < 0);
+        check("en", key, s["m"]);
+    }
+    CHECK(texts > 1500);
+    for (const auto& file : std::filesystem::directory_iterator(folder / "lang")) {
+        const int before = texts;
+        const json table = read(file.path());
+        for (const json& s : table.at("stats")) check(file.path().stem().string(), s[0].get<std::string>() + s[1].get<std::string>(), s[2]);
+        CHECK(texts - before > 1200);
+    }
+    std::printf("signs: %d texts\n", texts);
+}
+
 // Each English text with a plain number, and whether the language has such a text for it.
 static std::vector<std::pair<std::string, bool>> SignsOf(const std::filesystem::path& folder, const std::string& code) {
     const auto read = [](const std::filesystem::path& path) { std::ifstream f(path, std::ios::binary); return json::parse(f); };
@@ -177,7 +237,8 @@ static std::vector<std::pair<std::string, bool>> SignsOf(const std::filesystem::
         english[s["r"].get<std::string>() + lowest] = plain(s["m"], 0);
     }
     std::vector<std::pair<std::string, bool>> out;
-    for (const json& s : read(folder / "lang" / (code + ".json")).at("stats"))
+    const json table = read(folder / "lang" / (code + ".json"));
+    for (const json& s : table.at("stats"))
         if (english[s[0].get<std::string>() + s[1].get<std::string>()]) out.emplace_back(s[0], plain(s[2], 0) || !plain(s[2], 1));
     return out;
 }
@@ -250,7 +311,9 @@ static void TestLanguage(const std::string& code) {
         CHECK(ParseItem(w.itemClass + " : Arcs\r\n" + w.rarity + " : Rare\r\nX\r\nY\r\n--------\r\nD\xC3\xA9g\xC3\xA2ts de Chaos : 10-20\r\n--------\r\n", data, i) && i.chaosDamage == 15.0);
     }
     // Where English has the plain text ("increased") the translation has one too.
-    for (const auto& [english, texts] : SignsOf(folder, code))
+    const auto signs = SignsOf(folder, code);
+    CHECK(signs.size() > 1000);
+    for (const auto& [english, texts] : signs)
         if (!texts) { ++g_failed; std::printf("%s: only the negated text of: %s\n", code.c_str(), english.c_str()); }
 
     // Every text of the tables, each with a number, is found as the stat it belongs to or as one the
@@ -276,6 +339,7 @@ static void TestLanguage(const std::string& code) {
 }
 
 static void TestLanguages() {
+    TestSigns();
     for (const char* code : kGameLanguages)
         if (std::string(code) != "en") TestLanguage(code);
     CHECK(LanguageOf("Item Class: Bows\r\n") == "en" && LanguageOf("Rareté : Rare\n") == "fr" && LanguageOf("アイテムクラス：指輪") == "ja");

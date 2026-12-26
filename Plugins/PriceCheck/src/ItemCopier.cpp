@@ -104,8 +104,8 @@ INPUT KeyInput(WORD vk, bool up) {
 // The modifiers the player holds, left and right told apart.
 std::vector<WORD> HeldModifiers() {
     std::vector<WORD> held;
-    for (const WORD vk : { VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT })
-        if (IsDown(vk)) held.push_back(vk);
+    for (const int vk : { VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT })
+        if (IsDown(vk)) held.push_back(static_cast<WORD>(vk));
     return held;
 }
 

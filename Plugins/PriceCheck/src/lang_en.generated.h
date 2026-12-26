@@ -26,6 +26,7 @@ inline constexpr PluginSDK::I18n::Entry kPluginLangEn[] = {
     { "currency_exalted_divine", "Exalted or Divine" },
     { "error_blocked", "The trade site blocked the search. Open it in the browser instead." },
     { "error_data", "The plugin's data files could not be read: {detail}" },
+    { "error_held", "The plugin is holding back, so that the trade site does not block this connection. Other programs on it count too." },
     { "error_leagues", "poe.ninja, which gives the names of the leagues, did not answer, so the current league is not known." },
     { "error_login", "The trade site asks for a login. Open the search in the browser instead." },
     { "error_network", "The trade site did not answer. Check the connection." },

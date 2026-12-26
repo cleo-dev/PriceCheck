@@ -37,10 +37,13 @@ bool ParseTrends(const std::string& body, std::vector<TrendEntry>& entries, Tren
         rates.exaltedPerDivine = core.at("rates").value("exalted", 0.0);
         std::map<std::string, std::string> names;           // the exchange pages name their lines apart
         if (answer.contains("items"))
-            for (const json& i : answer["items"]) names[i.at("id").get<std::string>()] = i.value("name", "");
-        for (const json& line : answer["lines"]) {
-            if (!line.is_object() || !line.contains("primaryValue") || !line["primaryValue"].is_number()) continue;
-            if (line.value("corrupted", false)) continue;
+            for (const json& i : answer["items"]) {
+                try { names[i.at("id").get<std::string>()] = i.at("name").get<std::string>(); } catch (const json::exception&) {}
+            }
+        size_t good = 0, bad = 0;
+        const auto read = [&](const json& line) {
+            if (!line.is_object() || !line.contains("primaryValue") || !line["primaryValue"].is_number()) return;
+            if (line.value("corrupted", false)) return;
             TrendEntry e;
             if (line.contains("id") && line["id"].is_string()) {
                 e.tag = line["id"].get<std::string>();
@@ -60,8 +63,11 @@ bool ParseTrends(const std::string& body, std::vector<TrendEntry>& entries, Tren
                     if (p.is_number()) e.trend.points.push_back(p.get<float>());
             }
             entries.push_back(std::move(e));
+        };
+        for (const json& line : answer["lines"]) {
+            try { read(line); ++good; } catch (const json::exception&) { ++bad; }   // one odd line must not hide the others
         }
-        return true;
+        return good > 0 || bad == 0;
     } catch (const json::exception&) {
         return false;
     }

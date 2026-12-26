@@ -1,6 +1,8 @@
 #include "Words.h"
 
+#include <charconv>
 #include <stdexcept>
+#include <system_error>
 #include <string_view>
 
 const char* const kGameLanguages[9] = { "en", "pt_BR", "ru", "th", "de", "fr", "es", "ja", "ko" };
@@ -40,6 +42,12 @@ std::string LanguageOf(const std::string& text) {
         }
     }
     return {};
+}
+
+std::optional<double> ToNumber(std::string_view text) {
+    if (text.starts_with('+')) text.remove_prefix(1);
+    double value = 0.0;
+    return std::from_chars(text.data(), text.data() + text.size(), value).ec == std::errc() ? std::optional(value) : std::nullopt;
 }
 
 std::string CleanLine(std::string line) {

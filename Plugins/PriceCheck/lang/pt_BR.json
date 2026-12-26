@@ -35,6 +35,7 @@
   "error_network": "O site de trade não respondeu. Verifique a conexão.",
   "error_leagues": "O poe.ninja, que informa os nomes das ligas, não respondeu, e a liga atual não é conhecida.",
   "error_rate_limited": "O limite de buscas do site de trade foi atingido.",
+  "error_held": "O plugin está se segurando para que o site não bloqueie esta conexão. Outros programas nela também contam.",
   "error_blocked": "O site de trade bloqueou a busca. Abra no navegador.",
   "error_login": "O site de trade pediu login. Abra a busca no navegador.",
   "error_rejected": "O site de trade recusou esta busca.",

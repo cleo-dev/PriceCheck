@@ -1,9 +1,14 @@
-- The number keys, Tab and Enter go back to the game as soon as it is in front again, by whatever way. They are never taken while the game is in front.
-- "Search at once" is now off for new installations: click Search in the window. If you already use the plugin, your setting stays.
-- The plugin uses at most half of the trade site's 6-hour limit (300 searches). Searches in a row are free at first and get fewer as the 300 run out.
-- Magic items whose name starts like a currency (Sanguine Iron Ring) are recognised by their class.
-- Portuguese: superior items are recognised. French: chaos damage is read. Seven languages: 17 modifiers no longer search with the wrong sign.
-- The saved list of leagues is used at once and renewed in the background, at the first price check and not when the program starts. When the list is missing the message says so.
-- Long modifiers and sentences break into lines and no longer cover the word at the right or get cut.
-- Links open without holding the overlay, and swapped mouse buttons are respected.
-- Unfinished items of the game's data (INCOMPLETE, [DNT]) no longer appear.
+- The plugin no longer stops for hours because of requests it did not send. Its own requests and the site's total are counted apart: at most 300 searches in 6 hours of its own, and when other programs bring the total near the limit, one search every 12 minutes or more until there is room.
+- The times of its own requests are kept through a restart, so a wait is the real one.
+- In a row it sends at most 3 searches in 10 seconds, 9 in a minute and 18 in 5 minutes, and fewer when more than half of the 300 are gone.
+- No search is spent when the limit of the listings is reached.
+- A message of its own says when it is the plugin that holds back, and "Show more" says why it brought nothing.
+- After the site refuses a request (403) nothing is sent for 5 minutes.
+- Modifiers with the wrong sign: 10 more, in one or several of the nine languages.
+- The link to the site no longer lies under a long button (Russian).
+- A `#` in the text of an item no longer ends the program.
+- Numbers are read right when the program runs with a decimal comma ("1.2" was read as 1).
+- A picture that could not be loaded is tried again after 5 minutes.
+- "Keep up to date" works from the moment it is turned on, not up to 12 hours later.
+- After an item that waited for the item data, the next one's window opens in its place again.
+- One odd entry in poe.ninja's list no longer hides the prices of all the others.

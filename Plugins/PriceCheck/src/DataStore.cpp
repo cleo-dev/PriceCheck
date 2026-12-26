@@ -97,6 +97,12 @@ std::string DataStore::Language() const {
     return m_language;
 }
 
+void DataStore::SetUpdates(bool on) {
+    if (m_updates.exchange(on) || !on) return;
+    std::lock_guard lock(m_mutex);
+    m_nextCheck = 0;                         // the check found them off and put itself off
+}
+
 void DataStore::CheckIfDue() {
     {
         std::lock_guard lock(m_mutex);

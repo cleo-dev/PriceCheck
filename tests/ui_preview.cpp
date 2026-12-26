@@ -240,6 +240,43 @@ int main(int argc, char** argv) {
         }
         plugin.m_showMinor = false;
         frames(40, [&] { plugin.DrawUI(); });
+        ImGui::EndFrame();
+        // The link to the site and the button never touch, whatever is counted and in every state.
+        int failed = 0;
+        const auto footer = [&](const char* state) {
+            frames(6, [&] { plugin.DrawUI(); });
+            ImGui::EndFrame();
+            const auto& link = plugin.m_footer[0];
+            const auto& button = plugin.m_footer[1];
+            const bool apart = link.high.x <= button.low.x || link.high.y <= button.low.y;
+            const bool inside = link.low.x >= plugin.m_window.low.x && link.high.x <= plugin.m_window.high.x && button.high.x <= plugin.m_window.high.x;
+            if (!apart || !inside) { ++failed; std::printf("FAILED: %s: the link and the button, %s\n", argv[4], state); }
+        };
+        const auto change = [&](const std::function<void(SearchState&)>& to) {
+            std::lock_guard lock(plugin.m_service->m_mutex);
+            to(plugin.m_service->m_state);
+            ++plugin.m_service->m_version;
+        };
+        const std::string tag = plugin.m_item.tradeTag;
+        for (const char* offers : { "", "chaos" }) {
+            plugin.m_item.tradeTag = offers;
+            for (const int total : { 7, 1234, 10000 }) {
+                change([&](SearchState& s) { s.total = total; });
+                footer(*offers ? "offers" : "listings");
+            }
+        }
+        const SearchState good = plugin.m_state;
+        const std::pair<SearchError, const char*> errors[] = { { SearchError::Held, "held" }, { SearchError::Blocked, "blocked" } };
+        for (const auto& [error, name] : errors) {
+            change([&](SearchState& s) { s.status = SearchStatus::Failed; s.error = error; s.detail.clear(); s.retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(715); });
+            footer(name);
+            frames(6, [&] { plugin.DrawUI(); });
+            Render(std::string(argv[3]) + "_" + name + ".bmp");
+            ImGui::EndFrame();
+        }
+        change([&](SearchState& s) { s = good; });
+        plugin.m_item.tradeTag = tag;
+        frames(6, [&] { plugin.DrawUI(); });
         Render(std::string(argv[3]) + "_results.bmp");
         ImGui::EndFrame();
         frames(4, [&] {
@@ -253,7 +290,7 @@ int main(int argc, char** argv) {
         const bool shown = !plugin.m_problem && plugin.m_item.language == LanguageOf(text) && (plugin.m_translated || plugin.m_item.language == "en");
         if (!shown) std::printf("FAILED: %s: %s, item in %s\n", argv[4], plugin.m_problem ? plugin.m_problem : "-", plugin.m_item.language.c_str());
         plugin.OnDisable();
-        return shown ? 0 : 1;
+        return shown && !failed ? 0 : 1;
     }
     if (plugin.HasOffers()) plugin.Search();
     {
@@ -339,6 +376,27 @@ int main(int argc, char** argv) {
         expect(!plugin.m_edit && !plugin.m_copier->m_typing && f.minimum == 33.0 && plugin.m_open, "typing ends when the game is in front again");
         g_game = g_front = nullptr;
     }
+    {   // Updates turned on again are looked for at once; a picture that failed gets another try, but not at once.
+        DataStore& store = *plugin.m_store;
+        store.SetUpdates(false);
+        store.m_nextCheck = std::time(nullptr) + 9999;
+        store.SetUpdates(true);
+        expect(store.m_nextCheck == 0, "updates turned on are looked for at once");
+        store.SetUpdates(plugin.m_settings.updates);
+        Images images(std::filesystem::path(argv[1]) / "cache" / "images");
+        const std::string path = "/gen/image/none/none.png";
+        auto* device = static_cast<ID3D11Device*>(host.d3d_device);
+        auto& entry = images.m_entries["10x10" + path];
+        entry.stage = Images::Stage::Failed;
+        images.m_failed[path] = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+        images.Get(path, 10, 10, device);
+        expect(images.Failed(path) && entry.stage == Images::Stage::Failed, "a picture that just failed is left alone");
+        images.m_failed[path] = std::chrono::steady_clock::now();
+        expect(!images.Failed(path), "a failure is forgotten");
+        images.Get(path, 10, 10, device);
+        std::lock_guard lock(images.m_mutex);
+        expect(entry.stage == Images::Stage::Loading, "and the picture tried again");
+    }
     // The other places.
     plugin.m_settings.place = kFixed;
     plugin.m_settings.x = 30;
@@ -350,6 +408,13 @@ int main(int argc, char** argv) {
     plugin.Open(text);
     frames(20, [&] { plugin.DrawUI(); }); ImGui::EndFrame();
     expect(plugin.m_window.high.x <= kWidth + 1.0f, "coordinates off the screen are brought back");
+    // An item copied before its tables were there, then another: the second one's window has its place too.
+    plugin.m_settings.x = 60;
+    plugin.m_waitingText = text;
+    plugin.m_open = false;
+    plugin.Open(text);
+    frames(20, [&] { plugin.DrawUI(); }); ImGui::EndFrame();
+    expect(plugin.m_window.low.x == 60.0f, "a new item's window goes to its place after one that waited for the tables");
     plugin.m_settings.place = kCenter;
     plugin.m_settings.x = plugin.m_settings.y = 100;
     for (int i = 0; i < 100 && plugin.m_state.status != SearchStatus::Done; ++i) { frames(2, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(50); }

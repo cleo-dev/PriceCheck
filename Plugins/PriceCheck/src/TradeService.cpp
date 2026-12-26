@@ -18,6 +18,8 @@ constexpr wchar_t kHost[] = L"pathofexile2.com";
 constexpr auto kCacheTime = std::chrono::minutes(5);
 constexpr auto kLeagueTime = std::chrono::hours(3);
 constexpr size_t kListings = 10;    // the most ids one fetch takes
+constexpr auto kPause = std::chrono::minutes(5);            // after a 403
+constexpr int kPatience = 3, kMorePatience = 10;            // seconds; the longer one when a search was already spent
 
 std::wstring Widen(const std::string& ascii) { return std::wstring(ascii.begin(), ascii.end()); }
 
@@ -280,8 +282,9 @@ std::string LinkId(const std::string& query) {
     return out;
 }
 
-TradeService::TradeService(const std::filesystem::path& cache) : m_leagueFile(cache / "leagues.json") {
+TradeService::TradeService(const std::filesystem::path& cache) : m_leagueFile(cache / "leagues.json"), m_limitFile(cache / "limits.json") {
     m_worker.Post([this] {
+        LoadLimits();
         if (const auto saved = ReadFile(m_leagueFile)) {
             std::vector<std::string> leagues = ParseLeagues(*saved);
             std::lock_guard lock(m_mutex);
@@ -337,12 +340,10 @@ void TradeService::More() {
         generation = m_generation;
     }
     Post(generation, [=, this](HttpClient& http) mutable {
+        state.error = SearchError::None;
         const bool good = Fetch(http, state, generation);
         state.loadingMore = false;
-        if (!good) {   // the listings on the screen stay
-            state.status = SearchStatus::Done;
-            state.error = SearchError::None;
-        }
+        state.status = SearchStatus::Done;   // the listings on the screen stay, with the error under them
         Publish(state, generation);
         if (good) m_cache[state.key] = { state, Clock::now() + kCacheTime };
     });
@@ -379,6 +380,45 @@ void TradeService::Post(unsigned generation, std::function<void(HttpClient&)> jo
             Publish(failed, generation);
         }
     });
+}
+
+// {"search":{"sent":[1798300000,...],"blocked":0},...,"paused":0}: seconds of the computer's clock.
+void TradeService::LoadLimits() {
+    const auto text = ReadFile(m_limitFile);
+    const json saved = text ? json::parse(*text, nullptr, false) : json();
+    if (!saved.is_object()) return;
+    const auto now = Clock::now();
+    const long long clock = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    // Nothing for a time that cannot be: the clock was changed.
+    const auto until = [&](const json& of, const char* key) {
+        const auto it = of.find(key);
+        const long long left = it != of.end() && it->is_number_integer() ? it->get<long long>() - clock : 0;
+        return left > 0 && left <= 6 * 3600 ? now + std::chrono::seconds(left) : Clock::time_point{};
+    };
+    for (const auto& [key, limiter] : { std::pair("search", &m_searchLimit), std::pair("fetch", &m_fetchLimit), std::pair("exchange", &m_exchangeLimit) }) {
+        const auto of = saved.find(key);
+        if (of == saved.end() || !of->is_object()) continue;
+        std::vector<Clock::time_point> sent;
+        if (const auto times = of->find("sent"); times != of->end() && times->is_array())
+            for (const json& t : *times)
+                if (t.is_number_integer())
+                    if (const long long ago = clock - t.get<long long>(); ago >= 0 && ago < 6 * 3600 && sent.size() < 2000) sent.push_back(now - std::chrono::seconds(ago));
+        limiter->Restore(std::move(sent), until(*of, "blocked"));
+    }
+    m_pausedUntil = until(saved, "paused");
+}
+
+void TradeService::SaveLimits() const {
+    const auto now = Clock::now();
+    const long long clock = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto at = [&](Clock::time_point t) { return clock + std::chrono::ceil<std::chrono::seconds>(t - now).count(); };
+    json saved{ { "paused", m_pausedUntil > now ? at(m_pausedUntil) : 0 } };
+    for (const auto& [key, limiter] : { std::pair("search", &m_searchLimit), std::pair("fetch", &m_fetchLimit), std::pair("exchange", &m_exchangeLimit) }) {
+        json sent = json::array();
+        for (const auto t : limiter->History()) sent.push_back(at(t));
+        saved[key] = { { "sent", std::move(sent) }, { "blocked", limiter->Refused(now) ? at(limiter->BlockedUntil()) : 0 } };
+    }
+    WriteFileSafely(m_limitFile, saved.dump());
 }
 
 void TradeService::RefreshLeagues() {
@@ -443,20 +483,36 @@ void TradeService::Fail(SearchState& state, SearchError error, unsigned generati
     Publish(state, generation);
 }
 
-// Sends now or fails with the time to come back: a check that waits minutes is of no use. A site
-// that does not answer, or answers with an error of its own, is asked once more.
+bool TradeService::Current(unsigned generation) const {
+    std::lock_guard lock(m_mutex);
+    return generation == m_generation;
+}
+
+// Whether a request can go within `patience` seconds; otherwise fails with the time to come back.
+bool TradeService::MayAsk(const RateLimiter& limiter, int patience, SearchState& state, unsigned generation) {
+    const auto now = Clock::now();
+    const auto wait = limiter.Wait(now);
+    if (m_pausedUntil <= now && wait.count() <= patience) return true;
+    state.retryAt = (std::max)(now + wait, m_pausedUntil);
+    Fail(state, m_pausedUntil > now ? SearchError::Blocked : limiter.Refused(now) ? SearchError::RateLimited : SearchError::Held, generation);
+    return false;
+}
+
+// Sends within `patience` seconds or fails: a check that waits minutes is of no use. A site that does
+// not answer, or answers with an error of its own, is asked once more. Nothing when it failed or
+// another search took its place while it waited.
 std::optional<HttpResponse> TradeService::Ask(HttpClient& http, RateLimiter& limiter, const std::wstring& path, const std::string* body,
-                                              SearchState& state, unsigned generation) {
+                                              int patience, SearchState& state, unsigned generation) {
     for (int attempt = 0;; ++attempt) {
-        const auto wait = limiter.Wait(Clock::now());
-        if (wait.count() > 3 || (wait.count() > 0 && !m_worker.Sleep(static_cast<DWORD>(wait.count() * 1000)))) {
-            state.retryAt = Clock::now() + wait;
-            Fail(state, SearchError::RateLimited, generation);
-            return std::nullopt;
-        }
+        if (!MayAsk(limiter, patience, state, generation)) return std::nullopt;
+        for (const auto until = Clock::now() + limiter.Wait(Clock::now()); Clock::now() < until;)
+            if (!Current(generation) || !m_worker.Sleep(100)) return std::nullopt;
         limiter.Sent(Clock::now());
         HttpResponse r = body ? http.Post(path, *body) : http.Get(path);
         if (r.ok) UpdateLimits(limiter, r);
+        if (r.status == 403)
+            m_pausedUntil = Clock::now() + std::clamp(std::chrono::seconds(std::atoi(Header(r, "retry-after").c_str())), std::chrono::seconds(kPause), std::chrono::seconds(3600));
+        SaveLimits();
         if ((!r.ok || r.status >= 500) && attempt == 0 && m_worker.Sleep(1200)) continue;
         return r;
     }
@@ -467,7 +523,7 @@ bool TradeService::Good(RateLimiter& limiter, const HttpResponse& r, SearchState
     const SearchError error = Classify(r, state.detail);
     if (error == SearchError::None) return true;
     const auto now = Clock::now();
-    state.retryAt = now + limiter.Wait(now);
+    state.retryAt = (std::max)(now + limiter.Wait(now), m_pausedUntil);
     Fail(state, error, generation);
     return false;
 }
@@ -479,7 +535,7 @@ bool TradeService::Fetch(HttpClient& http, SearchState& state, unsigned generati
     for (size_t i = state.fetched; i < end; ++i) ids += (ids.empty() ? "" : ",") + state.ids[i];
     if (ids.empty()) return true;
     const std::wstring path = L"/api/trade/fetch/" + Widen(ids) + L"?query=" + Widen(UrlEncode(state.queryId)) + L"&realm=poe2";
-    const auto r = Ask(http, m_fetchLimit, path, nullptr, state, generation);
+    const auto r = Ask(http, m_fetchLimit, path, nullptr, kMorePatience, state, generation);
     if (!r || !Good(m_fetchLimit, *r, state, generation)) return false;
     if (!ParseListings(r->body, state.listings)) {
         state.detail = "unexpected answer";
@@ -508,8 +564,10 @@ void TradeService::RunSearch(HttpClient& http, const std::string& wanted, std::s
     std::wstring path = L"/api/trade/search/poe2/" + Widen(UrlEncode(state.league));
     bool renewed = false;
     std::optional<HttpResponse> search;
-    while (true) {
-        search = Ask(http, m_searchLimit, path, &query, state, generation);
+    if (!MayAsk(m_fetchLimit, kPatience, state, generation)) return;   // a search without its listings would be wasted
+    for (int patience = kPatience;; patience = kMorePatience) {
+        if (!Current(generation)) return;   // from here on a replaced search goes to its end, for the cache
+        search = Ask(http, m_searchLimit, path, &query, patience, state, generation);
         if (!search) return;
         std::string message;
         if (Classify(*search, message) != SearchError::Rejected) break;
@@ -551,7 +609,7 @@ void TradeService::RunExchange(HttpClient& http, const std::string& wanted, cons
         if (tag != currency) have.push_back(currency);
     const std::string body = json{ { "query", { { "status", { { "option", "online" } } }, { "have", have }, { "want", json::array({ tag }) } } },
                                    { "sort", { { "have", "asc" } } }, { "engine", "new" } }.dump();
-    const auto r = Ask(http, m_exchangeLimit, L"/api/trade/exchange/poe2/" + Widen(UrlEncode(state.league)), &body, state, generation);
+    const auto r = Ask(http, m_exchangeLimit, L"/api/trade/exchange/poe2/" + Widen(UrlEncode(state.league)), &body, kPatience, state, generation);
     if (!r || !Good(m_exchangeLimit, *r, state, generation)) return;
     if (!ParseOffers(r->body, state.listings)) {
         state.detail = "unexpected answer";

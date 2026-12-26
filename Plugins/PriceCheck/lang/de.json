@@ -35,6 +35,7 @@
   "error_network": "Die Handelsseite hat nicht geantwortet. Prüfe die Verbindung.",
   "error_leagues": "poe.ninja liefert die Namen der Ligen und hat nicht geantwortet. Die aktuelle Liga ist deshalb nicht bekannt.",
   "error_rate_limited": "Das Suchlimit der Handelsseite ist erreicht.",
+  "error_held": "Das Plugin hält sich zurück, damit die Handelsseite diese Verbindung nicht sperrt. Andere Programme an dieser Verbindung zählen mit.",
   "error_blocked": "Die Handelsseite hat die Suche blockiert. Öffne sie stattdessen im Browser.",
   "error_login": "Die Handelsseite verlangt eine Anmeldung. Öffne die Suche stattdessen im Browser.",
   "error_rejected": "Die Handelsseite hat diese Suche abgelehnt.",

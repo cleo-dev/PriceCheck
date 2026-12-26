@@ -35,6 +35,7 @@
   "error_network": "The trade site did not answer. Check the connection.",
   "error_leagues": "poe.ninja, which gives the names of the leagues, did not answer, so the current league is not known.",
   "error_rate_limited": "The trade site's search limit was reached.",
+  "error_held": "The plugin is holding back, so that the trade site does not block this connection. Other programs on it count too.",
   "error_blocked": "The trade site blocked the search. Open it in the browser instead.",
   "error_login": "The trade site asks for a login. Open the search in the browser instead.",
   "error_rejected": "The trade site refused this search.",

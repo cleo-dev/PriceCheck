@@ -184,19 +184,64 @@ def build_words(code, text):
     return words
 
 
-def fix_sign(texts, english):
-    """The source marks a few texts as the negated one ("reduced") that are the plain one."""
-    plain = lambda t: '#' in t[0] and t[1] is None and not t[2]
-    negated = [t for t in texts if '#' in t[0] and t[1] is None and t[2]]
-    if len(negated) == 1 and any(map(plain, english)) and not any(map(plain, texts)):
-        negated[0][2] = 0
+# How each language says that a number goes up or down.
+UP_DOWN = {
+    'en': (r'\bincreased\b|\bmore\b|\bfaster\b', r'\breduced\b|\bless\b|\bslower\b'),
+    'pt_BR': (r'aumentad|acrescid|\bmais\b(?! devagar)', r'reduzid|redução|\bmenos\b|devagar'),
+    'ru': (r'увеличен|усилен|повышен|ускорен|больше', r'уменьшен|ослаблен|снижен|замедлен|сокращ|меньше'),
+    'es': (r'aumentad|\bmás\b(?! despacio| lent)', r'reducid|\bmenos\b|despacio|\blent[oa]'),
+    'ko': (r'증가|증폭|빨라', r'감소|감폭|느려'),
+    'de': (r'erhöht|vergrößert|verstärkt|verlängert|schneller|\bmehr\b', r'verringert|reduziert|verkleinert|verkürzt|langsamer|weniger'),
+    'fr': (r'augmentation|supplémentaire|accru|\bplus\b(?! lent)', r'réduction|réduit|\bmoins\b|\blent'),
+    'ja': (r'増加|上昇|増幅|速く', r'減少|低下|減幅|遅く|短縮'),
+    'th': (r'เพิ่ม', r'ลด'),
+}
+# Plain texts the words above do not tell: the Thai game says "reduced" of the bonus, and the Spanish
+# has "menos" for the distance.
+PLAIN = {
+    'th': {'ลดประสิทธิภาพการสำรองพลังวิญญาณของ สกิล #%'},
+    'es': {'Los proyectiles tienen la probabilidad de impacto crítico aumentada un #% contra los enemigos que estén a menos de 6 m'},
+}
+
+
+def direction(code, text):
+    """1 when the number goes up, -1 when it goes down, 0 when the text says neither or both."""
+    up, down = (bool(re.search(words, text, re.IGNORECASE)) for words in UP_DOWN[code])
+    return up - down
+
+
+def numbered_texts(texts):
+    return [t for t in texts if '#' in t[0] and t[1] is None]
+
+
+def plain_direction(english):
+    """Where the plain number of a stat goes, by most of its English texts. Not always up: some
+    stats of the site are the "less" of a "more"."""
+    votes = sum(direction('en', t[0]) * (-1 if t[2] else 1) for t in numbered_texts(english))
+    return (votes > 0) - (votes < 0)
+
+
+def fix_signs(code, texts, english, plain):
+    """The source marks some plain texts ("increased") as the negated ones ("reduced"), or the
+    reverse. `plain` is the stat's plain_direction."""
+    numbered = numbered_texts(texts)
+    for text in numbered:
+        if text[0] in PLAIN.get(code, ()):
+            text[2] = 0
+        elif plain and direction(code, text[0]):
+            text[2] = int(plain != direction(code, text[0]))
+    # Without such words: the only text, marked as the negated one of a text that is not there.
+    if len(numbered) == 1 and numbered[0][2] and not (plain and direction(code, numbered[0][0])) and any(not t[2] for t in numbered_texts(english)):
+        numbered[0][2] = 0
 
 
 def build_language(code, stats, item_lines, words, classes, english):
     known = {(s['r'], min(s['t'].values())): place for place, s in enumerate(english)}
     rows = [[s['r'], min(s['t'].values()), list(map(list, dict.fromkeys((clean(m[0]), m[1], m[2]) for m in s['m'])))] for s in stats]
     for row in rows:
-        fix_sign(row[2], english[known[row[0], row[1]]]['m'] if (row[0], row[1]) in known else [])
+        if (row[0], row[1]) in known:
+            texts = english[known[row[0], row[1]]]['m']
+            fix_signs(code, row[2], texts, plain_direction(texts))
     # Where two stats share a text the parser goes by their order.
     rows = sorted((row for row in rows if (row[0], row[1]) in known), key=lambda row: known[row[0], row[1]])
     names = [(NAMESPACES[line['namespace']], clean(line['name']), line['refName']) for line in item_lines
@@ -230,6 +275,8 @@ if __name__ == '__main__':
         texts = dict(zip(wanted, pool.map(read_text, wanted)))
     stats = build_stats(parse_lines(texts['en/stats.ndjson']))
     item_lines = parse_lines(texts['en/items.ndjson'])
+    for stat in stats:
+        fix_signs('en', stat['m'], stat['m'], plain_direction(stat['m']))
     items, icons = build_items(item_lines), build_icons(item_lines)
     if len(stats) < 1000 or len(items) < 1000:
         sys.exit('The source data looks incomplete; nothing was written.')

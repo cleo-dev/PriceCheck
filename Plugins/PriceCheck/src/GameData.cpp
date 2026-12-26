@@ -166,7 +166,7 @@ void GameData::MergeOfficialStats(const std::string& text) {
         m_officialIds.insert(e.id);
         m_officialIds.insert(plain);
         const std::string type = e.id.substr(0, e.id.find('.'));
-        if (ours.contains(plain) || type == "pseudo") continue;
+        if (ours.contains(plain) || type == "pseudo" || e.text.find("DNT") != std::string::npos) continue;   // DNT: not in the game
 
         // The site writes "+#% to Fire Resistance (Local)" for the tables' "#% to Fire Resistance".
         constexpr std::string_view kLocal = " (Local)";

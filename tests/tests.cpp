@@ -18,12 +18,14 @@
 
 #include <cmath>
 #include <algorithm>
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <regex>
+#include <set>
 #include <thread>
 
 using nlohmann::json;
@@ -66,6 +68,18 @@ static void TestEverySampleMatches() {
 }
 
 #include "language_tests.h"
+
+// Text the game never writes must be left aside, not end the program.
+static void TestOddTexts() {
+    const std::string head = "Item Class: Rings\nRarity: Rare\nHate Turn\nRuby Ring\n--------\nItem Level: 99999999999999999999\n--------\n{ Prefix Modifier \"X\" (Tier: 1) }\n";
+    for (const char* line : { "# to Strength", "+5(#) to Strength", "+#% to Fire Resistance and 5(1-9) #", "(", "{", "<a>{", "+(-)5(-) to" }) {
+        Item item;
+        CHECK(ParseItem(head + line + "\n+30(20-30) to maximum Life\n", g_data, item));
+        CHECK(*line == '(' ? item.stats.empty() : !item.stats.empty() && item.stats.back().text == "+30 to maximum Life");   // "(": a reminder
+        BuildFilters(item);
+    }
+    CHECK(ToNumber("+1.5") == 1.5 && ToNumber("-2") == -2.0 && !ToNumber("-") && !ToNumber(""));
+}
 
 static void TestParser() {
     const Item bow = Parse("RareItem");
@@ -336,19 +350,8 @@ static void TestLimiter() {
     using namespace std::chrono_literals;
     const auto t = RateLimiter::Clock::now();
     RateLimiter limiter({ { 5, 10 }, { 30, 300 } });
-    for (int i = 0; i < 4; ++i) { CHECK(limiter.Wait(t) == 0s); limiter.Sent(t); }
+    for (int i = 0; i < 3; ++i) { CHECK(limiter.Wait(t) == 0s); limiter.Sent(t); }   // more in service_tests.cpp
     CHECK(limiter.Wait(t) == 10s && limiter.Wait(t + 10s) == 0s);
-
-    // Half of a limit over hours is the budget; the short limits shrink as it runs out.
-    const auto inARow = [&](int spent) {
-        RateLimiter budget({ { 5, 10 } });
-        budget.Update("5:10:60,30:300:1800,600:21600:3600", "0:10:0,0:300:0," + std::to_string(spent) + ":21600:0", t);
-        int sent = 0;
-        while (sent < 10 && budget.Wait(t) == 0s) { budget.Sent(t); ++sent; }
-        return sent;
-    };
-    CHECK(inARow(0) == 4 && inARow(140) == 4);
-    CHECK(inARow(220) < 4 && inARow(220) >= 2 && inARow(290) == 1 && inARow(300) == 0);
 
     RateLimiter restarted({ { 5, 10 } });   // the site remembers what this program does not
     restarted.Update("5:10:60,30:300:1800", "1:10:0,29:300:0", t);
@@ -384,6 +387,11 @@ static void TestAnswers() {
     CHECK(ParseTrends(R"({"core":{"primary":"divine","rates":{"exalted":300,"chaos":28}},"items":[{"id":"alch","name":"Orb of Alchemy"}],
         "lines":[{"id":"alch","primaryValue":0.004,"sparkline":{"totalChange":-26,"data":[2,null,-26]}}]})", trends, rates));
     CHECK(trends.size() == 1 && trends[0].tag == "alch" && trends[0].trend.points.size() == 2 && Near(rates.exaltedPerDivine, 300));
+    trends.clear();   // an odd line does not hide the others
+    CHECK(ParseTrends(R"({"core":{"primary":"divine","rates":{}},"items":[{"id":"a","name":null},{"id":"b","name":"B"}],
+        "lines":[{"id":"a","primaryValue":1,"listingCount":null},{"id":"b","primaryValue":2},7]})", trends, rates));
+    CHECK(trends.size() == 1 && trends[0].name == "B");
+    CHECK(!ParseTrends(R"({"core":{"primary":"divine","rates":{}},"lines":[{"id":"a","primaryValue":1,"listingCount":null}]})", trends, rates));
     CHECK(!ParseTrends("<html>", trends, rates));
     CHECK(ParseLeagues(R"({"result":[{"id":"A","realm":"poe2"},{"id":"B","realm":"pc"},{"realm":"poe2"}]})") == std::vector<std::string>{ "A" } &&
           ParseLeagues("<html>").empty());
@@ -495,7 +503,7 @@ static void TestLive(bool searches) {
         if (!state.listings.empty())
             std::printf("        cheapest: %g %s\n", state.listings[0].amount, state.listings[0].currency.c_str());
         CHECK(state.status == SearchStatus::Done);
-        Sleep(2600);   // under the site's 5 searches in 10 s
+        Sleep(3500);   // the plugin sends 3 searches in 10 s
     }
     const auto finish = [&] {
         SearchState state;
@@ -506,7 +514,7 @@ static void TestLive(bool searches) {
     SearchState state = finish();
     std::printf("  live: more: %zu listed\n", state.listings.size());
     CHECK(state.listings.size() > 10 && !state.listings[0].mods.empty() && !state.listings[0].icon.empty());
-    Sleep(2600);
+    Sleep(3500);
     service.Search("", R"({"query":{"status":{"option":"any"},"type":"Unheard Ring","stats":[{"type":"and","filters":[{"id":"explicit.stat_1"}]}]}})",
                    R"({"query":{"status":{"option":"any"},"type":"Gold Ring","stats":[{"type":"and","filters":[{"id":"explicit.stat_1"}]}]}})");
     state = finish();
@@ -536,8 +544,16 @@ int main(int argc, char** argv) {
         TestEverySampleMatches();
         TestLanguages();
         TestParser();
+        TestOddTexts();
         TestQuery();
         TestTotals();
+        // The host program can set a locale with a decimal comma.
+        CHECK(std::setlocale(LC_ALL, "pt-BR") && *std::localeconv()->decimal_point == ',');
+        TestParser();
+        TestQuery();
+        TestTotals();
+        TestAnswers();
+        std::setlocale(LC_ALL, "C");
         TestRepair();
         TestLimiter();
         TestAnswers();

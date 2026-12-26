@@ -17,6 +17,8 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
 constexpr wchar_t kHost[] = L"web.poecdn.com";
 
 struct ComScope {
@@ -98,11 +100,15 @@ const Picture* Images::Get(const std::string& url, int maxWidth, int maxHeight, 
     std::lock_guard lock(m_mutex);
     const auto [it, added] = m_entries.try_emplace(key);
     Entry& entry = it->second;
-    if (added) m_worker.Post([=, this] { Load(path, key, maxWidth, maxHeight); });
+    const auto failed = m_failed.find(path);
+    const bool again = entry.stage == Stage::Failed && (failed == m_failed.end() || failed->second <= Clock::now());
+    if (again) entry.stage = Stage::Loading;
+    if (added || again) m_worker.Post([=, this] { Load(path, key, maxWidth, maxHeight); });
     if (entry.stage == Stage::Decoded) {
         entry.view = Upload(device, entry.width, entry.height, entry.pixels);
         entry.pixels = {};
         entry.stage = entry.view ? Stage::Ready : Stage::Failed;
+        if (!entry.view) m_failed[path] = Clock::now() + std::chrono::minutes(5);
         entry.picture = { reinterpret_cast<ImTextureID>(entry.view), static_cast<float>(entry.width), static_cast<float>(entry.height) };
     }
     return entry.stage == Stage::Ready ? &entry.picture : nullptr;
@@ -110,7 +116,8 @@ const Picture* Images::Get(const std::string& url, int maxWidth, int maxHeight, 
 
 bool Images::Failed(const std::string& url) const {
     std::lock_guard lock(m_mutex);
-    return m_failed.contains(ImagePath(url));
+    const auto it = m_failed.find(ImagePath(url));
+    return it != m_failed.end() && it->second > Clock::now();
 }
 
 void Images::Retry() {
@@ -123,7 +130,7 @@ void Images::Load(const std::string& path, const std::string& key, int maxWidth,
     const std::filesystem::path file = m_folder / (Sha256(path).substr(0, 32) + ".img");
     int width = 0, height = 0;
     std::vector<unsigned char> pixels;
-    bool good = false;
+    bool good = false, gone = false;
     if (const auto saved = ReadFile(file)) {
         good = Decode(*saved, maxWidth, maxHeight, width, height, pixels);
         std::error_code error;
@@ -135,7 +142,7 @@ void Images::Load(const std::string& path, const std::string& key, int maxWidth,
         const HttpResponse r = http.Get(std::wstring(path.begin(), path.end()));
         if (r.ok && r.status == 200) good = Decode(r.body, maxWidth, maxHeight, width, height, pixels);
         if (good) WriteFileSafely(file, r.body);
-        else if (r.ok && r.status == 404) break;
+        else if (r.ok && r.status == 404) { gone = true; break; }
     }
     std::lock_guard lock(m_mutex);
     Entry& entry = m_entries[key];
@@ -143,5 +150,6 @@ void Images::Load(const std::string& path, const std::string& key, int maxWidth,
     entry.width = width;
     entry.height = height;
     entry.pixels = std::move(pixels);
-    if (!good) m_failed[path] = true;
+    if (good) m_failed.erase(path);
+    else m_failed[path] = Clock::now() + (gone ? std::chrono::hours(24) : std::chrono::hours(0)) + std::chrono::minutes(5);
 }

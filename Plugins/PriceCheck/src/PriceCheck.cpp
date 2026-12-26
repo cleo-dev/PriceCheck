@@ -60,8 +60,9 @@ constexpr const char* kTimeKeys[] = { I18n::Key("time_any"), I18n::Key("time_1ho
                                       I18n::Key("time_2weeks"), I18n::Key("time_1month") };
 
 std::string Num(const char* format, double value) {
-    char buffer[64];
+    char buffer[64] = {};
     std::snprintf(buffer, sizeof(buffer), format, value);
+    std::replace(buffer, buffer + sizeof(buffer), ',', '.');   // the host's locale can have a decimal comma
     return buffer;
 }
 
@@ -224,7 +225,7 @@ public:
         const auto copied = m_copier->TakeCopy();
         if (automation) m_open = false;
         else if (copied) Open(*copied);
-        else if (m_open && m_waitingText && TablesReady(*m_waitingText)) Open(std::string(*m_waitingText));   // the tables are there now
+        else if (m_open && m_waitingText && TablesReady(*m_waitingText)) Open(std::string(*m_waitingText), "", true);   // the tables are there now
         if (m_open && ClickedOutside()) m_open = false;   // the click itself says who gets the keyboard
         if (m_edit) {   // back in the game, by whatever way: the keys are its again
             if (!m_copier->GameInFront()) m_editInFront = true;
@@ -233,7 +234,7 @@ public:
         if (m_open && m_naming) NameUnique();
         if (m_open) DrawWindow();
         else m_edit.reset();
-        if (m_open && !m_otherBase.empty()) Open(std::string(m_text), std::string(m_otherBase));
+        if (m_open && !m_otherBase.empty()) Open(std::string(m_text), std::string(m_otherBase), true);
         m_otherBase.clear();
         m_copier->SetTyping(m_edit.has_value());
         ctx()->Overlay.SetWantsOverlayInput(m_open && !m_copier->KeysHeld());
@@ -341,7 +342,11 @@ private:
         m_item = Item();        // points into the tables
         m_data.reset();
         m_store.reset();
-        m_open = false;
+        m_state = SearchState();
+        m_stateSeen = 0;        // the next service counts from the start
+        m_waitingText.reset();
+        m_edit.reset();
+        m_open = m_naming = false;
     }
 
     void ApplyHotkey() { if (m_copier) m_copier->SetHotkey(m_settings.key, m_settings.Modifiers()); }
@@ -551,8 +556,9 @@ private:
         return data && (language.empty() || language == "en" || language == data->Language() || language == m_store->Status().language);
     }
 
-    // `base`: which one of Item::otherBases the item is.
-    void Open(const std::string& text, const std::string& base = "") {
+    // `base`: which one of Item::otherBases the item is. `again`: it is the item already shown, whose
+    // window stays where it is.
+    void Open(const std::string& text, const std::string& base = "", bool again = false) {
         m_service->Reset();
         m_problem = nullptr;
         m_filters.clear();
@@ -560,7 +566,7 @@ private:
         m_hostPriceRead = false;
         m_hostPrice = {};
         m_codeChaos.clear();
-        m_place = !m_waitingText && base.empty();
+        m_place = !again;
         m_edit.reset();
         m_profiles.clear();
         m_open = true;
@@ -1216,10 +1222,7 @@ private:
         const Edit edit = *m_edit;
         m_edit.reset();
         if (edit.selected) return;   // nothing typed
-        std::optional<double> value;
-        char* end = nullptr;
-        const double typed = std::strtod(edit.text.c_str(), &end);
-        if (end != edit.text.c_str()) value = typed;
+        const std::optional<double> value = ToNumber(edit.text);
         std::optional<double>& limit = Limit(edit.box);
         if (limit == value) return;
         limit = value;
@@ -1392,21 +1395,27 @@ private:
         const char* link = I18n::Tr("open_in_browser");
         const ImVec2 linkSize = Widgets::Measure(link);
         ImGui::SameLine();
-        ImGui::SetCursorPosX((std::max)(ImGui::GetCursorPosX(), start + (width - linkSize.x) * 0.5f));
+        // In the middle of the line, or of what is free when the button is long. A line of its own for
+        // the button when even that is too little.
+        const float gap = ImGui::GetStyle().ItemSpacing.x, first = ImGui::GetCursorPosX(), last = start + width - buttonWidth - gap - linkSize.x;
+        const bool fits = first <= last;
+        ImGui::SetCursorPosX(fits ? std::clamp(start + (width - linkSize.x) * 0.5f, first, last) : (std::max)(first, start + width - linkSize.x));
         const ImVec2 at = ImGui::GetCursorScreenPos();
         if (ImGui::InvisibleButton("##link", ImVec2(linkSize.x, ImGui::GetFrameHeight()))) OpenInBrowser(state);
         const ImU32 linkColor = ImGui::IsItemHovered() ? Widgets::kText : Widgets::kDim;
         const float textY = at.y + ImGui::GetStyle().FramePadding.y;
         Widgets::Draw(ImVec2(at.x, textY), linkColor, link);
         ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x, textY + em), ImVec2(at.x + linkSize.x, textY + em), linkColor);
-        ImGui::SameLine();
-        ImGui::SetCursorPosX(start + width - buttonWidth);
+        m_footer[0] = Area{ at, ImVec2(at.x + linkSize.x, at.y + ImGui::GetFrameHeight()) };
+        if (fits) ImGui::SameLine();
+        ImGui::SetCursorPosX(start + (std::max)(0.0f, width - buttonWidth));
         const bool wanted = m_changed || state.status == SearchStatus::Idle;   // the results are not of this search
         ImGui::BeginDisabled(searching || left > 0);
         if (wanted) ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(104, 82, 42, 255));
         if (ImGui::Button((std::string(button) + "###search").c_str(), ImVec2(buttonWidth, 0.0f))) Search();
         if (wanted) ImGui::PopStyleColor();
         ImGui::EndDisabled();
+        m_footer[1] = Area{ ImGui::GetItemRectMin(), ImGui::GetItemRectMax() };
 
         if (!offers) DrawSaleFilters(state, width, left);
         if (state.repairs > 0) {
@@ -1425,7 +1434,8 @@ private:
         DrawListings(state);
         const bool more = offers ? m_offers < state.listings.size() : state.HasMore();
         if (!more) return;
-        ImGui::BeginDisabled(state.loadingMore);
+        if (state.error != SearchError::None) DrawError(state, left);   // of the last "show more"
+        ImGui::BeginDisabled(state.loadingMore || (!offers && left > 0));
         if (ImGui::Button(state.loadingMore ? "...###more" : I18n::TrId("show_more"), ImVec2(width, 0.0f))) {
             if (offers) m_offers += kPage;
             else m_service->More();
@@ -1458,6 +1468,7 @@ private:
         case SearchError::Network:     text = I18n::Tr("error_network"); break;
         case SearchError::Leagues:     text = I18n::Tr("error_leagues"); break;
         case SearchError::RateLimited: text = I18n::Tr("error_rate_limited"); break;
+        case SearchError::Held:        text = I18n::Tr("error_held"); break;
         case SearchError::Blocked:     text = I18n::Tr("error_blocked"); break;
         case SearchError::Login:       text = I18n::Tr("error_login"); break;
         case SearchError::Rejected:    text = I18n::Tr("error_rejected"); break;
@@ -1622,6 +1633,7 @@ private:
     bool m_mouseWasDown = false;
     bool m_showMinor = false;
     Area m_window{}, m_bounds{};           // the two windows on the last frame
+    Area m_footer[2];                      // the link to the site and the button, as drawn
     std::vector<Row> m_rows;               // the item's lines on this frame, for the bounds beside them
     const char* m_problem = nullptr;       // text key: why there is no item to show
 
@@ -1660,6 +1672,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 POEFIXER_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.5.3",
+    "1.5.4",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

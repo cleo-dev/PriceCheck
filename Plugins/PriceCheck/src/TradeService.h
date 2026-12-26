@@ -36,7 +36,7 @@ struct Listing {
 };
 
 enum class SearchStatus { Idle, Searching, Done, Failed };
-enum class SearchError { None, Network, Leagues /* the current one is not known */, RateLimited, Blocked, Login, Rejected, Server };
+enum class SearchError { None, Network, Leagues /* the current one is not known */, RateLimited, Held /* by this program, to stay under the limits */, Blocked, Login, Rejected, Server };
 
 struct SearchState {
     SearchStatus status = SearchStatus::Idle;
@@ -53,7 +53,7 @@ struct SearchState {
     std::vector<std::string> ids;    // every listing found (the site gives up to 100)
     size_t fetched = 0;              // how many of `ids` were asked for
     std::string key;                 // of the cache
-    std::chrono::steady_clock::time_point retryAt{};   // for RateLimited
+    std::chrono::steady_clock::time_point retryAt{};   // not before
 
     bool HasMore() const { return status == SearchStatus::Done && fetched < ids.size(); }
 };
@@ -84,8 +84,10 @@ private:
     std::string ResolveLeague(const std::string& wanted);
     bool WaitForLeagues();                      // for the answer to RefreshLeagues; false when stopping
     void FailLeagues(SearchState& state, unsigned generation);
+    bool Current(unsigned generation) const;    // not replaced by another search
+    bool MayAsk(const RateLimiter& limiter, int patience, SearchState& state, unsigned generation);
     std::optional<HttpResponse> Ask(HttpClient& http, RateLimiter& limiter, const std::wstring& path, const std::string* body,
-                                    SearchState& state, unsigned generation);
+                                    int patience, SearchState& state, unsigned generation);
     bool Good(RateLimiter& limiter, const HttpResponse& r, SearchState& state, unsigned generation);
     void Fail(SearchState& state, SearchError error, unsigned generation);
     bool Fetch(HttpClient& http, SearchState& state, unsigned generation);
@@ -93,15 +95,19 @@ private:
     void RunSearch(HttpClient& http, const std::string& league, std::string query, const std::string& fallback, unsigned generation);
     void RunExchange(HttpClient& http, const std::string& league, const std::string& tag, unsigned generation);
     void Publish(const SearchState& state, unsigned generation);
+    void LoadLimits();
+    void SaveLimits() const;
 
     struct Cached { SearchState state; std::chrono::steady_clock::time_point until; };
 
     const std::filesystem::path m_leagueFile;   // the last list, for when the site gives none
+    const std::filesystem::path m_limitFile;    // when requests were sent: the site counts on through a restart
 
     // The worker's own.
     RateLimiter m_searchLimit{ { { 5, 10 }, { 15, 60 }, { 30, 300 }, { 600, 21600 } } };
     RateLimiter m_fetchLimit{ { { 12, 4 }, { 16, 12 }, { 50, 300 }, { 1000, 21600 } } };
     RateLimiter m_exchangeLimit{ { { 5, 15 }, { 10, 90 }, { 30, 300 } } };
+    std::chrono::steady_clock::time_point m_pausedUntil{};   // after a 403: nothing is sent
     std::unordered_map<std::string, Cached> m_cache;
     mutable std::mutex m_mutex;
     std::vector<std::string> m_leagues;

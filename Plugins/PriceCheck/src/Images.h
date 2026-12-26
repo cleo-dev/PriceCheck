@@ -5,6 +5,7 @@
 
 #include "../../../POEFixer/imgui/imgui.h"
 
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -30,7 +31,7 @@ public:
     // `url` is an address on the image server or its path; anything else is refused.
     const Picture* Get(const std::string& url, int maxWidth, int maxHeight, ID3D11Device* device);
     bool Failed(const std::string& url) const;
-    void Retry();                            // forgets the failures
+    void Retry();                            // forgets the failures; each is forgotten after some minutes anyway
 
 private:
     enum class Stage { Loading, Decoded, Ready, Failed };
@@ -46,7 +47,7 @@ private:
     const std::filesystem::path m_folder;
     mutable std::mutex m_mutex;
     std::map<std::string, Entry> m_entries;  // by path and box; its elements stay in place
-    std::map<std::string, bool> m_failed;    // by path
+    std::map<std::string, std::chrono::steady_clock::time_point> m_failed;   // by path: when it is worth another try
     Worker m_worker;                         // last: its jobs use everything above
 };
 

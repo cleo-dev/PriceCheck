@@ -236,6 +236,17 @@ std::vector<Filter> BuildFilters(const Item& item) {
     return filters;
 }
 
+void TranslateTotals(const Item& item, const GameData& data, std::vector<Filter>& filters) {
+    if (item.language == "en") return;
+    for (Filter& f : filters) {
+        if (f.type != "pseudo") continue;
+        std::string text = data.TranslatedStat(f.id);
+        const size_t at = text.find('#');
+        if (at == std::string::npos) continue;
+        f.text = text.replace(at, 1, std::to_string(static_cast<int>(std::lround(f.shown))));
+    }
+}
+
 int EnabledStats(const std::vector<Filter>& filters) {
     return static_cast<int>(std::count_if(filters.begin(), filters.end(), [](const Filter& f) {
         return f.enabled && f.kind == Filter::Kind::Stat && !f.id.empty();

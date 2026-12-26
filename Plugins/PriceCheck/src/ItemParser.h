@@ -1,4 +1,4 @@
-// Turns the text the game copies with Ctrl+Alt+C (English client) into an Item.
+// Turns the text the game copies with Ctrl+Alt+C, in English or in the language loaded, into an Item.
 #pragma once
 
 #include "GameData.h"
@@ -10,6 +10,7 @@ enum class Rarity { None, Normal, Magic, Rare, Unique, Currency, Gem };
 
 struct ParsedStat {
     std::string text;                 // the line as copied, without roll ranges and tags
+    std::string english;              // what it says in English; "" when the line is not in the stat table
     std::string type;                 // "explicit", "implicit", "fractured", "rune", ...
     char affix = 0;                   // 'P' prefix, 'S' suffix, 0 = neither or not stated
     int  tier = 0;                    // 0 = not stated
@@ -24,7 +25,10 @@ struct ParsedStat {
 struct Item {
     Rarity rarity = Rarity::None;
     std::string name;                 // "Oblivion Strike"; the base for an item without own name
-    std::string base;                 // "Rider Bow"
+    std::string base;                 // "Rider Bow"; both in English where the tables know them
+    std::string language = "en";      // of the text
+    std::string shownName, shownBase; // as the text has them
+    std::vector<std::string> otherBases;   // in English: what the same translated name can stand for too
     std::string category;             // GameData category; "" when neither base nor item class tells it
     std::string tradeTag;
     bool known = false;               // name or base was found in the item table
@@ -65,5 +69,6 @@ struct Item {
 // Whether a clipboard text is an item copied from the game.
 bool LooksLikeItem(const std::string& text);
 
-// False when the text is not an item copied from an English client.
-bool ParseItem(const std::string& text, const GameData& data, Item& item);
+// False when the text is not an item, or is in a language `data` has not loaded. `base` settles
+// which one a translated name stands for: one of Item::otherBases.
+bool ParseItem(const std::string& text, const GameData& data, Item& item, const std::string& base = "");

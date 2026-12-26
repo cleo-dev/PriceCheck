@@ -1,13 +1,15 @@
 The Price Check plugin contains the work of others, all under the MIT License.
 
 1. Exiled Exchange 2 (https://github.com/Kvan7/Exiled-Exchange-2), a fork of Awakened PoE Trade:
-   data/stats.json and data/items.json are made from its data files, and in the source
+   data/stats.json, data/items.json and data/lang/ are made from its data files, and in the source
    repository tests/items/ holds the item texts of its parser tests.
 2. JSON for Modern C++ (https://github.com/nlohmann/json), Copyright (c) 2013-2023 Niels Lohmann
 3. Dear ImGui (https://github.com/ocornut/imgui), Copyright (c) 2014-2026 Omar Cornut
+4. RePoE for Path of Exile 2 (https://github.com/repoe-fork/poe2): the item classes' names in
+   data/lang/. The names themselves are the game's.
 
-The licence of Exiled Exchange 2 follows; the other two have the same terms under their own
-copyright lines above.
+The licence of Exiled Exchange 2 follows; the others have the same terms under their own
+copyright lines.
 
 ----------------------------------------------------------------------
 MIT License

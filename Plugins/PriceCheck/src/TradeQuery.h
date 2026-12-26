@@ -52,6 +52,7 @@ enum class Profile {
 };
 
 std::vector<Filter> BuildFilters(const Item& item);                 // nothing enabled yet
+void    TranslateTotals(const Item& item, const GameData& data, std::vector<Filter>& filters);   // their texts, as the game says it
 bool    HasProfile(const Item& item, Profile profile);
 Profile DefaultProfile(const Item& item);
 int     ProfilePercent(Profile profile, int percentBelow);          // how far below it searches

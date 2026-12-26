@@ -17,7 +17,7 @@ A price check plugin for Path of Exile 2: press **Alt+E** with the cursor on an 
 - Filter the listings by currency, kind of sale and age, or open the same search on the site.
 - Esc or a click outside closes the window.
 
-The game must be in English. The window is in English or Portuguese.
+The game can be in English, Portuguese (Brazil), Russian, Spanish, Korean, German, French, Japanese or Thai: the plugin tells the language from the item itself, there is nothing to set. The search is the same in all of them, and the listings are in English. The window is in those same languages and follows the language of the program that loads the plugin. Chinese is not supported.
 
 ## How it works
 
@@ -39,7 +39,7 @@ With "Travel on a click" on, a click on an instant buyout listing does what the 
 
 The plugin keeps its item data right by itself:
 
-- Twice a day it gets the trade site's own lists of modifiers, items and currencies, so a patch's new ones work on its first day, and the tables of this repository, which a workflow remakes every day. This can be turned off in the settings.
+- Twice a day it gets the trade site's own lists of modifiers, items and currencies, so a patch's new ones work on its first day, and the tables of this repository, which a workflow remakes every day. Of the game's languages it only downloads the one you play in. This can be turned off in the settings.
 - Downloads are checked before use and at every start. A damaged file is deleted and replaced; until then the tables that came with the plugin are used.
 - If the site does not know a part of a search, the plugin leaves that part out, searches again and looks for new data.
 - A league that ended gives way to the current one, a failed request is tried again, and a damaged settings file is set aside.
@@ -47,19 +47,57 @@ The plugin keeps its item data right by itself:
 
 ## Build
 
-With Visual Studio 2022 (or its Build Tools) and the C++ tools:
+You only need this to change the plugin: the [releases](https://github.com/cleo-dev/PriceCheck/releases) have it ready.
 
-```
-msbuild PriceCheck.sln -p:Configuration=Release -p:Platform=x64
-```
+### What to install
 
-The result is in `x64\Release\Plugins\PriceCheck`. GitHub Actions does the same on every push. A tag `vX.Y.Z`, equal to the version in `PriceCheck.cpp`, publishes the release with the notes of `RELEASE_NOTES.md`.
+Windows 10 or 11 (64-bit) and one of these, both free:
+
+- [Visual Studio 2022](https://visualstudio.microsoft.com/vs/older-downloads/) (Community is enough), or
+- only its Build Tools, without the editor: "Build Tools for Visual Studio 2022", on the same page.
+
+In the installer, tick **Desktop development with C++** and leave its default options on. Nothing else is needed to compile. Python 3 is only for the scripts in `tools/`.
+
+### Step by step
+
+1. Get the code: `git clone https://github.com/cleo-dev/PriceCheck.git`, or **Code > Download ZIP** on GitHub and extract it.
+2. Compile it, in one of two ways:
+   - **In Visual Studio**: open `PriceCheck.sln`, choose **Release** and **x64** at the top, then **Build > Build Solution**.
+   - **In a terminal**: open **Developer Command Prompt for VS 2022** from the Start menu (a plain terminal usually does not find `msbuild`), go to the folder and run:
+
+     ```
+     cd C:\path\to\PriceCheck
+     msbuild PriceCheck.sln -p:Configuration=Release -p:Platform=x64
+     ```
+3. The plugin is in `x64\Release\Plugins\PriceCheck`. `PriceCheck.dll` needs the `lang` and `data` folders beside it: copy the three together. The other files there are not needed.
+
+### Without installing anything
+
+GitHub can compile it for you:
+
+1. **Fork** this repository. In your fork, open **Actions** and enable the workflows.
+2. Choose **build > Run workflow**. Every push to `main` starts it too.
+3. When it is done, open the run and download **PriceCheck** under **Artifacts**: a zip with the DLL and its folders.
+
+### Common errors
+
+| Message | What to do |
+|---|---|
+| `'msbuild' is not recognized` | Use the Developer Command Prompt for VS 2022, not a plain terminal. |
+| `MSB8020`: the build tools for v143 cannot be found | In the installer, add "MSVC v143 - VS 2022 C++ x64/x86 build tools". A newer Visual Studio needs it as well. |
+| `MSB8036`: the Windows SDK was not found | In the installer, add a Windows 10 or 11 SDK. |
+| `LNK1104`: cannot open `PriceCheck.dll` | A program is using the DLL. Close it and compile again. |
+| The window has no texts, or the plugin finds no item data | The `lang` and `data` folders are not beside the DLL. |
+
+### Tests and tools
+
+GitHub Actions compiles and tests every push. A tag `vX.Y.Z`, equal to the version in `PriceCheck.cpp`, publishes the release with the notes of `RELEASE_NOTES.md`. The commands below run in any terminal, in the project's folder; the two `.cmd` files find the compiler by themselves.
 
 | Command | What for |
 |---|---|
 | `tests\run.cmd` | Tests, offline. With `--live` it also uses the trade site, poe.ninja and the image server. |
 | `tests\preview.cmd` | Builds a program that draws the window into images, without the game. |
 | `python tools/build_data.py` | Updates `data/` from Exiled Exchange 2 (the `data` workflow does it every day). |
-| `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Remakes the text header after a change to `lang/en.json`. |
+| `python tools/plugin_i18n/gen.py Plugins/PriceCheck` | Remakes the text header after a change to `lang/en.json`. With `--gate` it checks that every language has every text, as GitHub does. |
 
 This project is not affiliated with Grinding Gear Games.

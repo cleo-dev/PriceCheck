@@ -2,6 +2,8 @@
 // Immutable once loaded, so any thread may read a loaded instance.
 #pragma once
 
+#include "Words.h"
+
 #include <deque>
 #include <filesystem>
 #include <map>
@@ -49,6 +51,12 @@ public:
     // pictures may be missing.
     void Load(const std::filesystem::path& folder);
 
+    // Adds what the game writes in another language, from a data/lang/<code>.json. One at a time;
+    // English always works. Throws like Load, and changes nothing then. Before the merges below.
+    void LoadLanguage(const std::filesystem::path& file);
+    const std::string& Language() const { return m_words.code; }     // "en" without one
+    const Words& WordsOf(const std::string& language) const;         // the English ones for any other
+
     // Adds what the trade site's own lists have and the tables lack: modifiers, items and
     // currencies of a patch the tables do not know yet. Each throws when its text is not that list,
     // and changes nothing then.
@@ -59,8 +67,15 @@ public:
     // False for a stat id the trade site no longer has: it refuses a whole search for one.
     bool SiteKnows(const std::string& tradeId) const { return m_officialIds.empty() || m_officialIds.contains(tradeId); }
 
-    const std::vector<StatMatch>* FindStat(const std::string& text) const;
-    const ItemInfo* FindItem(char ns, const std::string& name) const;
+    // `text` in English or, unless `language` is "en", as the loaded language writes it.
+    const std::vector<StatMatch>* FindStat(const std::string& text, const std::string& language = "en") const;
+    const ItemInfo* FindItem(char ns, const std::string& name) const;            // by its English name
+    // The items a translated name stands for: two bases can have the same one. A name the game does
+    // not translate is found too.
+    std::vector<const ItemInfo*> FindTranslated(char ns, const std::string& name) const;
+    std::string Translated(char ns, const std::string& name) const;              // the English name when there is none
+    std::string TranslatedStat(const std::string& tradeId) const;                // "+#% total ..."; "" when there is none
+    std::string EnglishClass(const std::string& itemClass) const;                // itself when unknown
     const ItemInfo* FindByTradeTag(const std::string& tag) const;
     const ItemIcon* FindIcon(char ns, const std::string& name) const;
     std::string CurrencyImage(const std::string& tag) const;    // "" when unknown
@@ -79,6 +94,14 @@ private:
     struct Currency { std::string image, group; };
     std::unordered_map<std::string, Currency> m_currencies; // by trade tag
     std::unordered_set<std::string> m_officialIds;
+
+    // The loaded language.
+    Words m_words;
+    std::unordered_map<std::string, std::vector<StatMatch>> m_statByTranslation;
+    std::unordered_map<std::string, std::vector<std::string>> m_itemByTranslation;   // ns + name -> English names
+    std::unordered_map<std::string, std::string> m_translations;    // ns + English name -> name
+    std::unordered_map<std::string, std::string> m_statTexts;       // trade id of a total -> text
+    std::map<std::string, std::string> m_classes;
 };
 
 bool IsWeapon(std::string_view category);

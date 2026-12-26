@@ -1,1 +1,4 @@
-- New option: lock the window, so that the mouse cannot drag it (settings, Window position).
+- The game can now be in Portuguese (Brazil), Russian, Spanish, Korean, German, French, Japanese or Thai, besides English. There is nothing to set: the plugin tells the language from the item. The search is the same as in English, and the listings stay in English.
+- The window and the settings are in those languages too, following the program's language. The seven new translations had no review by native speakers: corrections are welcome.
+- When the game uses one name for two items, the window asks which one it is.
+- The README explains how to compile the plugin, step by step.

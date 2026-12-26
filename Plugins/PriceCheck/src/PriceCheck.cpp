@@ -178,6 +178,7 @@ struct Settings {
     float opacity = 0.95f;
     bool pictures = true;
     bool updates = true;               // of the item data
+    std::string gameLanguage = "en";   // of the last item that was not in English
 
     unsigned Modifiers() const { return (alt ? MOD_ALT : 0u) | (ctrl ? MOD_CONTROL : 0u) | (shift ? MOD_SHIFT : 0u); }
 };
@@ -196,7 +197,8 @@ public:
         LoadSettings();
         m_session = LoadSession(SessionPath());
         const std::filesystem::path cache = DirectoryPath() / "cache";
-        m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, PluginSDK_GetInfo()->version, m_settings.updates);
+        m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, PluginSDK_GetInfo()->version, m_settings.updates,
+                                              m_settings.gameLanguage);
         m_service = std::make_unique<TradeService>(cache);
         m_trends = std::make_unique<Trends>();
         m_images = std::make_unique<Images>(cache / "images");
@@ -217,7 +219,7 @@ public:
 
         m_store->CheckIfDue();
         if (const auto copied = m_copier->TakeCopy()) Open(*copied);
-        else if (m_open && m_waitingText && m_store->Data()) Open(std::string(*m_waitingText));   // the tables are there now
+        else if (m_open && m_waitingText && TablesReady(*m_waitingText)) Open(std::string(*m_waitingText));   // the tables are there now
         const bool escape = m_copier->TakeClose();
         if (escape && m_edit) m_edit.reset();
         else if (escape) Close();
@@ -230,6 +232,8 @@ public:
         if (m_open && m_naming) NameUnique();
         if (m_open) DrawWindow();
         else m_edit.reset();
+        if (m_open && !m_otherBase.empty()) Open(std::string(m_text), std::string(m_otherBase));
+        m_otherBase.clear();
         m_copier->SetTyping(m_edit.has_value());
         m_copier->SetCloseKey(m_open);
         ctx()->Overlay.SetWantsOverlayInput(m_open && !m_copier->KeysHeld());
@@ -325,7 +329,8 @@ public:
                       { "currency", kCurrencyIds[m_settings.currency] }, { "templates", templates },
                       { "place", kPlaceIds[m_settings.place] }, { "x", m_settings.x }, { "y", m_settings.y }, { "locked", m_settings.locked }, { "travel", m_settings.travel },
                       { "searchAtOnce", m_settings.searchAtOnce }, { "showHiddenMods", m_settings.showMinor }, { "opacity", m_settings.opacity },
-                      { "pictures", m_settings.pictures }, { "updates", m_settings.updates } }.dump(2));
+                      { "pictures", m_settings.pictures }, { "updates", m_settings.updates },
+                      { "gameLanguage", m_settings.gameLanguage } }.dump(2));
     }
 
 private:
@@ -390,6 +395,8 @@ private:
         get("opacity", s.opacity);
         get("pictures", s.pictures);
         get("updates", s.updates);
+        get("gameLanguage", s.gameLanguage);
+        if (std::find(std::begin(kGameLanguages), std::end(kGameLanguages), s.gameLanguage) == std::end(kGameLanguages)) s.gameLanguage = "en";
         get("status", status);
         get("currency", currency);
         if (s.key < 0 || s.key > 255) s.key = Settings().key;
@@ -566,7 +573,15 @@ private:
 
     // ---- The checked item --------------------------------------------------------------------
 
-    void Open(const std::string& text) {
+    // Whether the tables can be asked about an item: they are loaded, with the language of its text.
+    bool TablesReady(const std::string& text) const {
+        const auto data = m_store->Data();
+        const std::string language = LanguageOf(text);
+        return data && (language.empty() || language == "en" || language == data->Language() || language == m_store->Status().language);
+    }
+
+    // `base`: which one of Item::otherBases the item is.
+    void Open(const std::string& text, const std::string& base = "") {
         m_service->Reset();
         m_problem = nullptr;
         m_filters.clear();
@@ -574,7 +589,7 @@ private:
         m_hostPriceRead = false;
         m_hostPrice = {};
         m_codeChaos.clear();
-        m_place = !m_waitingText;
+        m_place = !m_waitingText && base.empty();
         m_edit.reset();
         m_travelling = false;
         m_service->ForgetTravel();
@@ -589,17 +604,33 @@ private:
 
         m_data = m_store->Data();   // kept while the item is shown: it points into it
         if (text.empty()) { m_problem = I18n::Key("problem_no_item"); return; }
-        if (!m_data) {
+        const std::string language = LanguageOf(text);
+        if (!language.empty() && language != "en" && language != m_settings.gameLanguage) {
+            m_settings.gameLanguage = language;
+            SaveSettings();
+        }
+        if (!language.empty() && language != "en") m_store->SetLanguage(language);
+        if (!TablesReady(text)) {
             m_problem = I18n::Key("problem_no_data");
             m_waitingText = text;
             return;
         }
+        if (!language.empty() && language != "en" && language != m_data->Language()) { m_problem = I18n::Key("problem_language"); return; }
         bool parsed = false;
-        try { parsed = ParseItem(text, *m_data, m_item); } catch (const std::exception&) {}
+        try { parsed = ParseItem(text, *m_data, m_item, base); } catch (const std::exception&) {}
         if (!parsed) { m_problem = I18n::Key("problem_not_understood"); return; }
+        m_text = text;
+        m_translated = m_item.language != "en" && CanDraw(text);
+        if (!m_translated) {
+            for (ParsedStat& s : m_item.stats)
+                if (m_item.language != "en" && !s.english.empty()) s.text = s.english;
+            m_item.shownName = CanDraw(m_item.name) ? m_item.name : m_item.base;
+            m_item.shownBase = m_item.base;
+        }
         if (m_item.rarity == Rarity::Unique && !m_item.identified) m_uniques = m_data->UniquesOf(m_item.base);
 
         m_filters = BuildFilters(m_item);
+        if (m_translated) TranslateTotals(m_item, *m_data, m_filters);
         m_options = SearchOptions();
         for (const auto& p : kProfiles)
             if (HasProfile(m_item, p.profile)) m_profiles.push_back(p.profile);
@@ -625,6 +656,15 @@ private:
         }
         // What the host prices by name needs no search.
         if (m_settings.searchAtOnce && !HasListedPrice()) Search();
+    }
+
+    // Whether the program's font has the letters of a text. The game can be in Korean with the
+    // program in Portuguese; without its letters the item is shown in English.
+    static bool CanDraw(const std::string& text) {
+        std::wstring wide(text.size(), L'\0');
+        wide.resize(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), static_cast<int>(wide.size()))));
+        ImFont* font = ImGui::GetFont();
+        return !font || std::all_of(wide.begin(), wide.end(), [&](wchar_t c) { return c < 0x80 || c == 0x200B || c == 0x3164 || font->IsGlyphInFont(c); });
     }
 
     void Close() {
@@ -660,8 +700,11 @@ private:
                 const float width = i.ScreenValid ? i.ScreenW : static_cast<float>(i.Width) * cell;
                 const float height = i.ScreenValid ? i.ScreenH : static_cast<float>(i.Height) * cell;
                 if (x < left || y < top || x >= left + width || y >= top + height) continue;
-                if (i.IsIdentified || i.BaseTypeName != m_item.base || i.ItemLevel != m_item.itemLevel || i.IsCorrupted != m_item.corrupted) continue;
-                if (std::find(m_uniques.begin(), m_uniques.end(), i.UniqueName) != m_uniques.end()) return i.UniqueName;
+                // The host names things in the game's language.
+                const bool sameBase = i.BaseTypeName == m_item.base || i.BaseTypeName == m_data->Translated('I', m_item.base);
+                if (i.IsIdentified || !sameBase || i.ItemLevel != m_item.itemLevel || i.IsCorrupted != m_item.corrupted) continue;
+                for (const std::string& unique : m_uniques)
+                    if (i.UniqueName == unique || i.UniqueName == m_data->Translated('U', unique)) return unique;
             }
         }
         return {};
@@ -914,8 +957,8 @@ private:
         const float center = left + width * 0.5f, inner = width - em * 7.4f;
 
         const bool anyBase = CanSearchCategory(m_item);
-        const std::string base = m_item.base != m_item.name ? m_item.base : std::string();
-        if (Plate(m_item.name, base, ImGui::GetColorU32(RarityColor(m_item.rarity)), m_options.useBase, anyBase)) {
+        const std::string base = m_item.shownBase != m_item.shownName ? m_item.shownBase : std::string();
+        if (Plate(m_item.shownName, base, ImGui::GetColorU32(RarityColor(m_item.rarity)), m_options.useBase, anyBase)) {
             m_options.useBase = !m_options.useBase;
             m_changed = true;
         }
@@ -998,10 +1041,26 @@ private:
                 PluginUi::Tip(I18n::Tr("state_tip"));
             }
         }
+        DrawOtherBases(center, width);
         DrawUniques(center, width);
         DrawNeeded(center);
         DrawProfiles();
         EndCard();
+    }
+
+    // The game can write two bases, or two gems, with the same words: the player says which it is.
+    void DrawOtherBases(float center, float width) {
+        using namespace Widgets;
+        if (m_item.otherBases.empty()) return;
+        Rule();
+        Centered(I18n::Tr("which_base"), kDim, 0.9f);
+        std::vector<std::string> bases = m_item.otherBases;
+        bases.push_back(m_item.base);
+        std::sort(bases.begin(), bases.end());
+        std::string chosen;
+        for (const std::string& name : bases)
+            if (Line(name.c_str(), { { name, kText } }, center, width, name == m_item.base, true) && name != m_item.base) chosen = name;
+        m_otherBase = chosen;
     }
 
     // An unidentified unique: the ones of its base, with their prices. When it was not recognised
@@ -1020,7 +1079,7 @@ private:
                     if (const Picture* picture = GetPicture(icon->path, box, box)) DrawPicture(*picture, ImVec2(center - em * 8.0f, row.y + box * 0.5f));
                 ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + (box - em) * 0.5f));
             }
-            std::vector<Span> spans{ { name, ImGui::GetColorU32(RarityColor(Rarity::Unique)) } };
+            std::vector<Span> spans{ { m_translated ? m_data->Translated('U', name) : name, ImGui::GetColorU32(RarityColor(Rarity::Unique)) } };
             const auto price = ctx()->Prices.LookupPrice(name);
             const std::string text = price.found ? PriceText(price.chaos) : std::string();
             if (!text.empty()) spans.push_back({ "  " + text, kText });
@@ -1622,6 +1681,9 @@ private:
 
     std::shared_ptr<const GameData> m_data;     // what m_item points into
     Item m_item;
+    std::string m_text;                    // what m_item was read from
+    bool m_translated = false;             // it is shown in the game's language, which is not English
+    std::string m_otherBase;               // clicked on this frame, of m_item.otherBases
     std::vector<std::string> m_uniques;    // what an unidentified unique can be
     bool m_naming = false;                 // the host is asked which one it is
     bool m_recognised = false;             // and knew
@@ -1650,6 +1712,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 PSDK_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.4.1",
+    "1.5.0",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

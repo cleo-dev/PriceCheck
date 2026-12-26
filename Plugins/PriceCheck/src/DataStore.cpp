@@ -49,6 +49,20 @@ std::string VerifiedDate(const std::filesystem::path& folder) {
     }
 }
 
+std::string LanguageFile(const std::string& code) { return "lang/" + code + ".json"; }
+
+// Whether a folder has a language's file as its manifest says.
+bool HasLanguage(const std::filesystem::path& folder, const std::string& code) {
+    if (code == "en") return true;
+    try {
+        const Manifest m = ParseManifest(ReadFile(folder / "manifest.json").value_or(""));
+        const auto text = ReadFile(folder / LanguageFile(code));
+        return text && Sha256(*text) == m.hashes.at(LanguageFile(code));
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 // `wait` becomes the seconds a site asks to stay away.
 std::string Fetch(HttpClient& http, const std::wstring& path, int& wait) {
     HttpResponse r = http.Get(path);
@@ -76,8 +90,9 @@ bool IsNewerVersion(const std::string& candidate, const std::string& current) {
     return parse(candidate, a) && parse(current, b) && a > b;
 }
 
-DataStore::DataStore(const std::filesystem::path& bundled, const std::filesystem::path& cache, std::string pluginVersion, bool updates)
-    : m_bundled(bundled), m_cache(cache), m_version(std::move(pluginVersion)), m_updates(updates) {
+DataStore::DataStore(const std::filesystem::path& bundled, const std::filesystem::path& cache, std::string pluginVersion, bool updates,
+                     std::string language)
+    : m_bundled(bundled), m_cache(cache), m_version(std::move(pluginVersion)), m_updates(updates), m_language(std::move(language)) {
     m_worker.Post([this] { Load(); });
     CheckIfDue();
 }
@@ -90,6 +105,20 @@ std::shared_ptr<const GameData> DataStore::Data() const {
 DataStatus DataStore::Status() const {
     std::lock_guard lock(m_mutex);
     return m_status;
+}
+
+void DataStore::SetLanguage(const std::string& code) {
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_language == code) return;
+        m_language = code;
+    }
+    m_worker.Post([this] { Load(); });
+}
+
+std::string DataStore::Language() const {
+    std::lock_guard lock(m_mutex);
+    return m_language;
 }
 
 void DataStore::SetProblem(const std::string& problem) {
@@ -138,6 +167,7 @@ void DataStore::Load() {
     if (!cachedDate.empty()) sources.insert(cachedDate > bundledDate ? sources.begin() : sources.end(), { tables, cachedDate });
     std::shared_ptr<GameData> data;
     std::string date;
+    const std::string language = Language();
     for (const auto& [folder, folderDate] : sources) {
         try {
             auto candidate = std::make_shared<GameData>();
@@ -150,13 +180,21 @@ void DataStore::Load() {
         }
     }
     if (data) {
+        problem.clear();
+        // The tables downloaded before this language was used lack its file: the plugin's own serves.
+        for (const auto& [folder, folderDate] : sources) {
+            if (language == "en" || data->Language() == language) break;
+            if (!HasLanguage(folder, language) && folder != m_bundled) continue;
+            try { data->LoadLanguage(folder / LanguageFile(language)); }
+            catch (const std::exception& e) { problem = e.what(); }
+        }
+        if (data->Language() == language) problem.clear();
         for (const char* name : kOfficial) {
             const auto text = ReadFile(official / (std::string(name) + ".json"));
             if (!text) continue;
             try { MergeOfficial(*data, name, *text); }
             catch (const std::exception&) { std::filesystem::remove(official / (std::string(name) + ".json"), ignored); }
         }
-        problem.clear();
     }
 
     std::time_t checked = 0;
@@ -167,6 +205,7 @@ void DataStore::Load() {
     std::lock_guard lock(m_mutex);
     m_data = std::move(data);
     m_status.date = date;
+    m_status.language = language;
     m_status.problem = problem;
     m_status.checked = (std::min)(checked, std::time(nullptr));
     ++m_status.generation;
@@ -218,17 +257,25 @@ std::string DataStore::UpdateTables() {
         const std::string text = Fetch(http, std::wstring(kRepository) + L"manifest.json", m_wait);
         const Manifest wanted = ParseManifest(text);
         const std::filesystem::path tables = m_cache / "tables", fresh = m_cache / "new";
-        if (wanted.date <= (std::max)(VerifiedDate(tables), VerifiedDate(m_bundled))) return {};
+        std::vector<std::string> names(std::begin(kTables), std::end(kTables));
+        const std::string language = Language();
+        if (language != "en" && wanted.hashes.contains(LanguageFile(language))) names.push_back(LanguageFile(language));
+        const auto upToDate = [&](const std::filesystem::path& folder) {
+            return wanted.date <= VerifiedDate(folder) && (names.size() == std::size(kTables) || HasLanguage(folder, language));
+        };
+        if (upToDate(tables) || upToDate(m_bundled)) return {};
 
         std::error_code error;
         std::filesystem::remove_all(fresh, error);
-        for (const char* name : kTables) {
+        for (const std::string& name : names) {
             const std::string content = Fetch(http, kRepository + Wide(name), m_wait);
             if (Sha256(content) != wanted.hashes.at(name)) throw std::runtime_error("a download is damaged");
             if (!WriteFileSafely(fresh / name, content)) throw std::runtime_error("the cache folder cannot be written");
         }
         WriteFileSafely(fresh / "manifest.json", text);
-        GameData().Load(fresh);              // throws when they are unusable
+        GameData scratch;                    // throws when they are unusable
+        scratch.Load(fresh);
+        if (names.size() > std::size(kTables)) scratch.LoadLanguage(fresh / names.back());
         std::filesystem::remove_all(tables, error);
         std::filesystem::rename(fresh, tables, error);
         return error ? "the cache folder cannot be written" : "";

@@ -38,8 +38,9 @@ from pathlib import Path
 ROOT = Path(os.environ.get('PSDK_REPO_ROOT') or Path(__file__).resolve().parents[2])
 # The program's UI languages in its selector order: a copy of kProgramLanguages in
 # sdk/core/Languages.h (test_gen.py compares the two), so gen.py needs no host file and works in
-# a published plugin repository.
-PROGRAM_CODES = ('en', 'pt_BR', 'ru', 'th', 'de', 'fr', 'es', 'ja', 'ko', 'zh_TW')
+# a published plugin repository. Changed here: without zh_TW, whose items the plugin cannot read;
+# its window is in English there.
+PROGRAM_CODES = ('en', 'pt_BR', 'ru', 'th', 'de', 'fr', 'es', 'ja', 'ko')
 LANGUAGES_H = 'sdk/core/Languages.h'
 HEADER_NAME = 'lang_en.generated.h'
 DYNAMIC_PREFIXES = 'dynamic_prefixes.txt'

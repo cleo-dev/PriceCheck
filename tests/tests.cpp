@@ -16,9 +16,13 @@
 #include <d3d11.h>
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <regex>
 #include <thread>
 
 using nlohmann::json;
@@ -59,6 +63,8 @@ static void TestEverySampleMatches() {
             if (!s.stat) std::printf("  note: %s: no stat for [%s] %s\n", name.c_str(), s.type.c_str(), s.text.c_str());
     }
 }
+
+#include "language_tests.h"
 
 static void TestParser() {
     const Item bow = Parse("RareItem");
@@ -287,6 +293,25 @@ static void TestRepair() {
         CHECK(store.Data() && store.Data()->FindItem('I', "Divine Orb") && store.Status().problem.empty() && store.Status().date < "2999");
     }
     CHECK(!std::filesystem::exists(cache / "tables") && !std::filesystem::exists(cache / "official" / "stats.json"));
+
+    // A language beside English, asked for later or from the start; downloaded tables without its file.
+    for (const char* name : { "stats.json", "items.json", "icons.json" }) std::filesystem::create_directories(cache / "tables"), std::filesystem::copy_file(bundled / name, cache / "tables" / name);
+    json newer = json::parse(std::ifstream(bundled / "manifest.json", std::ios::binary));
+    newer["date"] = "2999-01-01";
+    WriteFileSafely(cache / "tables" / "manifest.json", newer.dump());
+    for (const std::string start : { "en", "ru" }) {
+        DataStore store(bundled, cache, "1.0.0", false, start);
+        const auto wait = [&](const std::string& language) {
+            for (int i = 0; i < 500 && !(store.Data() && store.Status().language == language); ++i) Sleep(10);
+            return store.Data()->Language();
+        };
+        CHECK(wait(start) == start && store.Status().date == "2999-01-01");
+        store.SetLanguage("ko");
+        CHECK(wait("ko") == "ko" && store.Status().problem.empty() && store.Status().date == "2999-01-01");
+        store.SetLanguage("xx");
+        CHECK(wait("xx") == "en" && !store.Status().problem.empty());
+    }
+    std::filesystem::remove_all(cache);
 }
 
 // Before the data workflow publishes tables: not every sample, whose items a patch can rename.
@@ -298,6 +323,17 @@ static void TestTables() {
         for (const ParsedStat& s : Parse(entry.path().stem().string()).stats) { ++lines; searchable += !s.tradeId.empty(); }
     std::printf("tables: %d of %d sample modifiers found\n", searchable, lines);
     CHECK(searchable * 10 >= lines * 8);
+    // The other languages: each file loads and has nearly all of the English modifiers.
+    const std::filesystem::path folder = g_repo / "Plugins" / "PriceCheck" / "data";
+    const size_t stats = json::parse(std::ifstream(folder / "stats.json", std::ios::binary)).size();
+    for (const std::string code : kGameLanguages) {
+        if (code == "en") continue;
+        GameData data;
+        data.Load(folder);
+        data.LoadLanguage(folder / "lang" / (code + ".json"));
+        const size_t translated = json::parse(std::ifstream(folder / "lang" / (code + ".json"), std::ios::binary)).at("stats").size();
+        CHECK(data.Language() == code && translated * 100 >= stats * 95);
+    }
 }
 
 static void TestLimiter() {
@@ -493,9 +529,10 @@ static void TestLive() {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::puts("usage: tests <repo> [--live]"); return 2; }
+    if (argc < 2) { std::puts("usage: tests <repo> [--verbose | --data | --live | --translated <folder>]"); return 2; }
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     g_repo = argv[1];
+    g_verbose = argc > 2 && std::string(argv[2]) == "--verbose";
     try {
         g_data.Load(g_repo / "Plugins" / "PriceCheck" / "data");
         if (argc > 2 && std::string(argv[2]) == "--data") {
@@ -503,8 +540,10 @@ int main(int argc, char** argv) {
             std::puts(g_failed ? "FAILED" : "all passed");
             return g_failed ? 1 : 0;
         }
+        if (argc > 3 && std::string(argv[2]) == "--translated") { WriteTranslated(argv[3]); return 0; }
         TestTables();
         TestEverySampleMatches();
+        TestLanguages();
         TestParser();
         TestQuery();
         TestTotals();

@@ -1,6 +1,7 @@
 // Draws the plugin's window and settings into BMP files, with a stand-in for the host:
-//   ui_preview.exe <plugin folder with data/ and lang/> <item.txt> <output prefix>
-// Searches the real trade site once. Never touches the desktop: without a game window the plugin
+//   ui_preview.exe <plugin folder with data/ and lang/> <item.txt> <output prefix> [language]
+// Searches the real trade site once; with a language of the program ("ru") it only draws, without
+// the network when <plugin folder>/config/settings.json turns "updates" and "searchAtOnce" off. Never touches the desktop: without a game window the plugin
 // registers no hotkey.
 #include <algorithm>
 #include <atomic>
@@ -32,6 +33,8 @@
 #undef private
 
 static constexpr int kWidth = 900, kHeight = 900;
+
+static std::string g_language = "pt_BR";
 
 static ID3D11Device* g_device = nullptr;
 static ID3D11DeviceContext* g_context = nullptr;
@@ -139,7 +142,16 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(kWidth, kHeight);
-    io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f);
+    const bool drawOnly = argc > 4;
+    if (drawOnly) g_language = argv[4];
+    static const ImWchar latin[] = { 0x20, 0x52F, 0x2010, 0x2122, 0 }, thai[] = { 0xE00, 0xE7F, 0 }, asian[] = { 0x3000, 0x30FF, 0x4E00, 0x9FFF, 0xFF00, 0xFFEF, 0 },
+                         korean[] = { 0x1100, 0x11FF, 0x3000, 0x318F, 0xAC00, 0xD7A3, 0 };
+    io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f, nullptr, latin);
+    ImFontConfig more;
+    more.MergeMode = true;
+    if (g_language == "th") io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\LeelawUI.ttf", 18.0f, &more, thai);
+    if (g_language == "ja") io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\msgothic.ttc", 18.0f, &more, asian);
+    if (g_language == "ko") io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf", 18.0f, &more, korean);
     unsigned char* pixels = nullptr;
     int atlasW = 0, atlasH = 0;
     io.Fonts->GetTexDataAsRGBA32(&pixels, &atlasW, &atlasH);   // builds the atlas, as a renderer would
@@ -170,7 +182,7 @@ int main(int argc, char** argv) {
     host.inventory.enumerate_items = [](int32_t, PsdkInventoryItemVisitorFn visit, void* data) { for (const auto& i : g_items) visit(&i, data); };
     host.get_ui_language = [](char* out, int32_t size, uint64_t* revision) -> int32_t {
         if (revision) *revision = 1;
-        return std::snprintf(out, static_cast<size_t>(size), "pt_BR");
+        return std::snprintf(out, static_cast<size_t>(size), "%s", g_language.c_str());
     };
 
     PriceCheckPlugin plugin;
@@ -178,7 +190,7 @@ int main(int argc, char** argv) {
     PluginSDK_AttachHost(&plugin, &host, reinterpret_cast<const char*>(folder.c_str()));
     PluginSDK_BindImGui(&plugin, host.imgui_context);
     plugin.OnEnable(true);
-    const auto updated = [&] { const DataStatus s = plugin.m_store->Status(); return s.generation && !s.working && (s.checked || !s.problem.empty()); };
+    const auto updated = [&] { const DataStatus s = plugin.m_store->Status(); return s.generation && !s.working && (s.checked || !s.problem.empty() || !plugin.m_settings.updates); };
     for (int i = 0; i < 300 && !updated(); ++i) Sleep(100);
 
     std::ifstream file(argv[2], std::ios::binary);
@@ -193,6 +205,50 @@ int main(int argc, char** argv) {
         }
     };
     plugin.Open(text);
+    if (drawOnly) {
+        for (int i = 0; i < 100 && plugin.m_waitingText; ++i) { frames(1, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(20); }
+        frames(40, [&] { plugin.DrawUI(); });
+        ImGui::EndFrame();
+        Render(std::string(argv[3]) + "_window.bmp");
+        {   // made-up listings
+            std::lock_guard lock(plugin.m_service->m_mutex);
+            SearchState& s = plugin.m_service->m_state;
+            s.status = SearchStatus::Done;
+            s.total = 1234;
+            for (int i = 0; i < 6; ++i) {
+                Listing l;
+                l.id = std::to_string(i);
+                l.amount = i + 1.5;
+                l.currency = i % 2 ? "exalted" : "divine";
+                l.account = i ? "Seller#1234" : "AVeryLongSellerName#9876";
+                l.indexed = i % 3 ? "2026-12-20T16:17:31Z" : "2026-11-02T03:04:05Z";
+                l.itemLevel = 80 + i;
+                l.quality = 20;
+                l.online = i != 4;
+                l.instant = i < 3;
+                s.listings.push_back(l);
+                s.ids.push_back(l.id);
+            }
+            s.fetched = s.ids.size();
+            ++plugin.m_service->m_version;
+        }
+        plugin.m_showMinor = false;
+        frames(40, [&] { plugin.DrawUI(); });
+        Render(std::string(argv[3]) + "_results.bmp");
+        ImGui::EndFrame();
+        frames(4, [&] {
+            ImGui::SetNextWindowPos(ImVec2(20, 0));
+            ImGui::SetNextWindowSize(ImVec2(700, 0));
+            ImGui::Begin("Settings");
+            plugin.DrawSettings();
+            ImGui::End();
+        });
+        Render(std::string(argv[3]) + "_settings.bmp");
+        const bool shown = !plugin.m_problem && plugin.m_item.language == LanguageOf(text) && (plugin.m_translated || plugin.m_item.language == "en");
+        if (!shown) std::printf("FAILED: %s: %s, item in %s\n", argv[4], plugin.m_problem ? plugin.m_problem : "-", plugin.m_item.language.c_str());
+        plugin.OnDisable();
+        return shown ? 0 : 1;
+    }
     if (plugin.HasOffers()) plugin.Search();
     {
         do { frames(4, [&] { plugin.DrawUI(); }); ImGui::EndFrame(); Sleep(50); }

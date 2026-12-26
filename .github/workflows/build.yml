@@ -34,6 +34,7 @@ jobs:
         shell: bash
         run: |
           python tools/plugin_i18n/gen.py Plugins/PriceCheck
+          python tools/plugin_i18n/gen.py Plugins/PriceCheck --gate
           git diff --exit-code
       - name: Build
         shell: pwsh

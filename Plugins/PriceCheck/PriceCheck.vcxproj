@@ -85,6 +85,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\PriceCheck.cpp" />
+    <ClCompile Include="src\Words.cpp" />
     <ClCompile Include="src\GameData.cpp" />
     <ClCompile Include="src\ItemParser.cpp" />
     <ClCompile Include="src\TradeQuery.cpp" />
@@ -105,6 +106,7 @@
     <ClInclude Include="..\..\sdk\plugin_sdk\PluginAbi.h" />
     <ClInclude Include="..\..\sdk\plugin_sdk\PluginSDK.h" />
     <ClInclude Include="..\..\sdk\plugin_sdk\PluginUi.h" />
+    <ClInclude Include="src\Words.h" />
     <ClInclude Include="src\GameData.h" />
     <ClInclude Include="src\ItemParser.h" />
     <ClInclude Include="src\TradeQuery.h" />
@@ -126,9 +128,11 @@
     <ItemGroup>
       <LangFile Include="lang\*.json" />
       <DataFile Include="data\*.*" />
+      <GameLangFile Include="data\lang\*.json" />
     </ItemGroup>
     <Copy SourceFiles="@(LangFile)" DestinationFolder="$(OutDir)lang" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(DataFile)" DestinationFolder="$(OutDir)data" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(GameLangFile)" DestinationFolder="$(OutDir)data\lang" SkipUnchangedFiles="true" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

@@ -17,6 +17,27 @@ json ReadJson(const std::filesystem::path& path) {
     return json::parse(file);
 }
 
+// The parser takes a number together with its sign: "-# seconds" is "# seconds" with a negative value.
+std::string WithoutSigns(std::string text, StatMatch* match = nullptr) {
+    for (size_t at = text.find('#'); at != std::string::npos; at = text.find('#', at + 1)) {
+        const bool minus = match && at > 0 && text[at - 1] == '-' && (at == 1 || text[at - 2] == ' ');
+        if (at == 0 || (text[at - 1] != '+' && !minus)) continue;
+        if (minus) match->negate = false;
+        text.erase(--at, 1);
+    }
+    return text;
+}
+
+using StatTable = std::unordered_map<std::string, std::vector<StatMatch>>;
+
+void Add(StatTable& table, const std::string& text, StatMatch match) {
+    std::vector<StatMatch>& matches = table[WithoutSigns(text, &match)];
+    // "+#" and "-#" of one stat are the same text now.
+    for (const StatMatch& m : matches)
+        if (m.stat == match.stat && m.constant == match.constant) return;
+    matches.push_back(match);
+}
+
 }  // namespace
 
 void GameData::Load(const std::filesystem::path& folder) {
@@ -41,7 +62,7 @@ void GameData::Load(const std::filesystem::path& folder) {
             match.stat = &info;
             if (!m.at(1).is_null()) match.constant = m.at(1).get<double>();
             match.negate = m.at(2).get<int>() != 0;
-            m_statByText[m.at(0).get<std::string>()].push_back(match);
+            Add(m_statByText, m.at(0).get<std::string>(), match);
         }
     }
 
@@ -62,6 +83,62 @@ void GameData::Load(const std::filesystem::path& folder) {
     } catch (const std::exception&) {
         m_icons.clear();   // the listings bring the pictures too
     }
+}
+
+void GameData::LoadLanguage(const std::filesystem::path& file) {
+    const json j = ReadJson(file);
+    Words words;
+    std::map<std::string, std::string> texts;
+    words.qualities.clear();
+    for (const auto& [name, value] : j.at("words").items()) {
+        if (value.is_string()) texts[name] = value.get<std::string>();
+        else for (const json& around : value) words.qualities.emplace_back(around.at(0).get<std::string>(), around.at(1).get<std::string>());
+    }
+    words.Set(j.at("code").get<std::string>(), texts);
+
+    // By name and lowest trade id, as the file has them: a file older or newer than the tables fits too.
+    std::unordered_map<std::string, const StatInfo*> known;
+    for (const StatInfo& s : m_stats) {
+        std::string lowest;
+        for (const auto& [type, id] : s.ids)
+            if (lowest.empty() || id < lowest) lowest = id;
+        known.emplace(lowest + s.ref, &s);
+    }
+    decltype(m_statByTranslation) stats;
+    decltype(m_statTexts) statTexts;
+    for (const json& s : j.at("stats")) {
+        const std::string id = s.at(1).get<std::string>();
+        const auto stat = known.find(id + s.at(0).get<std::string>());
+        if (stat == known.end()) continue;
+        for (const json& m : s.at(2)) {
+            StatMatch match;
+            match.stat = stat->second;
+            if (!m.at(1).is_null()) match.constant = m.at(1).get<double>();
+            match.negate = m.at(2).get<int>() != 0;
+            const std::string text = m.at(0).get<std::string>();
+            Add(stats, text, match);
+            if (id.starts_with("pseudo.")) statTexts.emplace(id, text);
+        }
+    }
+    if (stats.size() < 1000) throw std::runtime_error("the language's stats are incomplete");
+    decltype(m_itemByTranslation) items;
+    decltype(m_translations) translations;
+    for (const json& i : j.at("items")) {
+        const std::string ns = i.at(0).get<std::string>(), name = i.at(1).get<std::string>(), english = i.at(2).get<std::string>();
+        items[ns + name].push_back(english);
+        translations.emplace(ns + english, name);
+    }
+    m_classes = j.at("classes").get<std::map<std::string, std::string>>();
+    m_words = std::move(words);
+    m_statByTranslation = std::move(stats);
+    m_statTexts = std::move(statTexts);
+    m_itemByTranslation = std::move(items);
+    m_translations = std::move(translations);
+}
+
+const Words& GameData::WordsOf(const std::string& language) const {
+    static const Words english;
+    return language == m_words.code ? m_words : english;
 }
 
 void GameData::AddItem(ItemInfo info) {
@@ -94,7 +171,7 @@ void GameData::MergeOfficialStats(const std::string& text) {
         constexpr std::string_view kLocal = " (Local)";
         const bool local = e.text.ends_with(kLocal);
         if (local) e.text.resize(e.text.size() - kLocal.size());
-        for (size_t at = e.text.find("+#"); at != std::string::npos; at = e.text.find("+#", at)) e.text.erase(at, 1);
+        e.text = WithoutSigns(std::move(e.text));
         std::vector<StatMatch>& matches = m_statByText[e.text];
         if (matches.size() == 1 && matches[0].stat->local == local && !matches[0].stat->option && e.id == plain) {
             for (StatInfo& s : m_stats)   // a known text, now also on another kind of modifier
@@ -157,9 +234,35 @@ void GameData::MergeOfficialCurrencies(const std::string& text) {
             AddItem(std::move(info));
 }
 
-const std::vector<StatMatch>* GameData::FindStat(const std::string& text) const {
-    const auto it = m_statByText.find(text);
-    return it == m_statByText.end() ? nullptr : &it->second;
+const std::vector<StatMatch>* GameData::FindStat(const std::string& text, const std::string& language) const {
+    const auto& table = language == "en" ? m_statByText : m_statByTranslation;
+    const auto it = table.find(text);
+    return it == table.end() ? nullptr : &it->second;
+}
+
+std::vector<const ItemInfo*> GameData::FindTranslated(char ns, const std::string& name) const {
+    std::vector<const ItemInfo*> found;
+    if (const auto it = m_itemByTranslation.find(ns + name); it != m_itemByTranslation.end())
+        for (const std::string& english : it->second)
+            if (const ItemInfo* info = FindItem(ns, english)) found.push_back(info);
+    if (found.empty())
+        if (const ItemInfo* info = FindItem(ns, name)) found.push_back(info);
+    return found;
+}
+
+std::string GameData::Translated(char ns, const std::string& name) const {
+    const auto it = m_translations.find(ns + name);
+    return it == m_translations.end() ? name : it->second;
+}
+
+std::string GameData::TranslatedStat(const std::string& tradeId) const {
+    const auto it = m_statTexts.find(tradeId);
+    return it == m_statTexts.end() ? std::string() : it->second;
+}
+
+std::string GameData::EnglishClass(const std::string& itemClass) const {
+    const auto it = m_classes.find(itemClass);
+    return it == m_classes.end() ? itemClass : it->second;
 }
 
 const ItemInfo* GameData::FindItem(char ns, const std::string& name) const {
@@ -199,7 +302,7 @@ std::string CategoryOfClass(const std::string& itemClass) {
     static const std::unordered_map<std::string, std::string> table = {
         { "Amulets", "Amulet" }, { "Belts", "Belt" }, { "Rings", "Ring" }, { "Body Armours", "Body Armour" },
         { "Boots", "Boots" }, { "Gloves", "Gloves" }, { "Helmets", "Helmet" }, { "Quivers", "Quiver" },
-        { "Shields", "Shield" }, { "Targes", "Targe" }, { "Foci", "Focus" }, { "Bucklers", "Buckler" }, { "Bows", "Bow" }, { "Claws", "Claw" },
+        { "Shields", "Shield" }, { "Tower Shields", "Shield" }, { "Crest Shields", "CrestShield" }, { "Targes", "Targe" }, { "Foci", "Focus" }, { "Bucklers", "Buckler" }, { "Bows", "Bow" }, { "Claws", "Claw" },
         { "Daggers", "Dagger" }, { "One Hand Axes", "One Hand Axe" }, { "One Hand Maces", "One Hand Mace" },
         { "One Hand Swords", "One Hand Sword" }, { "Sceptres", "Sceptre" }, { "Staves", "Staff" }, { "Traps", "TrapTool" },
         { "Two Hand Axes", "Two Hand Axe" }, { "Two Hand Maces", "Two Hand Mace" }, { "Two Hand Swords", "Two Hand Sword" },

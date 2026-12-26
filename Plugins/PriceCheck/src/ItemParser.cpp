@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <string_view>
 
 namespace {
@@ -11,7 +12,7 @@ namespace {
 using Lines = std::vector<std::string>;
 
 constexpr std::string_view kEmDash = "\xE2\x80\x94";
-constexpr std::string_view kUnscalable = " \xE2\x80\x94 Unscalable Value";
+constexpr std::string_view kWideColon = "\xEF\xBC\x9A", kWideOpen = "\xEF\xBC\x88", kWideClose = "\xEF\xBC\x89";
 
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 
@@ -31,19 +32,33 @@ bool StripSuffix(std::string& s, std::string_view suffix) {
     return true;
 }
 
-// The text after `prefix`, when the line starts with it.
-bool After(const std::string& line, std::string_view prefix, std::string& rest) {
-    if (!line.starts_with(prefix)) return false;
-    rest = line.substr(prefix.size());
+// The text after "<label>:", when the line starts with it. French puts a space before the colon,
+// Japanese can use a wide one.
+bool After(const std::string& line, std::string_view label, std::string& rest) {
+    if (!line.starts_with(label)) return false;
+    size_t at = line.find_first_not_of(' ', label.size());
+    if (at == std::string::npos) return false;
+    if (line[at] == ':') ++at;
+    else if (line.compare(at, kWideColon.size(), kWideColon) == 0) at += kWideColon.size();
+    else return false;
+    rest = Trim(std::string_view(line).substr(at));
     return true;
 }
 
-// The first number of a text, with thousands separators: "+1,043 (augmented)" -> 1043.
+// The first number of a text: "+1,043 (augmented)" -> 1043. A separator before three digits groups
+// thousands, before fewer it is the decimal point, whichever of them the language uses.
 double FirstNumber(std::string_view s) {
+    size_t i = 0;
+    while (i < s.size() && !IsDigit(s[i])) ++i;
     std::string digits;
-    for (const char c : s) {
-        if (IsDigit(c) || (c == '.' && !digits.empty())) digits += c;
-        else if (c != ',' && !digits.empty()) break;
+    while (i < s.size()) {
+        if (IsDigit(s[i])) { digits += s[i++]; continue; }
+        size_t after = 0;
+        while (i + 1 + after < s.size() && IsDigit(s[i + 1 + after])) ++after;
+        const bool space = s[i] == ' ';
+        if (after == 0 || (s[i] != '.' && s[i] != ',' && !space) || (space && after != 3)) break;
+        if (after != 3) digits += '.';
+        ++i;
     }
     return digits.empty() ? 0.0 : std::strtod(digits.c_str(), nullptr);
 }
@@ -62,12 +77,13 @@ double AverageDamage(std::string_view s) {
     return sum;
 }
 
-std::vector<Lines> SplitSections(std::string text) {
+std::vector<Lines> SplitSections(std::string text, bool translated) {
     EraseAll(text, "\xE2\x80\x8B");   // zero-width spaces stand for gem icons
     std::vector<Lines> sections(1);
     for (size_t start = 0; start <= text.size();) {
         const size_t end = (std::min)(text.find('\n', start), text.size());
         std::string line = Trim(std::string_view(text).substr(start, end - start));
+        if (translated) line = Trim(CleanLine(std::move(line)));
         if (line == "--------") sections.emplace_back();
         else if (!line.empty()) sections.back().push_back(std::move(line));
         start = end + 1;
@@ -92,7 +108,8 @@ std::string ReplaceNumbers(const std::string& line, std::vector<Number>& numbers
     size_t i = 0;
     while (i < line.size()) {
         size_t digit = i;
-        if (line[i] == '+' || line[i] == '-') ++digit;
+        // Between two percentages it is no sign: "3%-7%".
+        if (line[i] == '+' || (line[i] == '-' && (i == 0 || line[i - 1] != '%'))) ++digit;
         const bool startsHere = digit < line.size() && IsDigit(line[digit]) &&
                                 (i == 0 || (!IsDigit(line[i - 1]) && line[i - 1] != ')'));
         if (!startsHere) { out += line[i++]; continue; }
@@ -162,7 +179,9 @@ const StatMatch* ChooseStat(const std::vector<StatMatch>& matches, const std::st
         if (const auto byType = m.stat->conditionByType.find(type); byType != m.stat->conditionByType.end())
             condition = byType->second;
         if (condition.empty() && m.stat->conditionByType.empty()) {
-            if (!general) general = &m;
+            // A translation can drop what tells a weapon's own modifier from a general one.
+            const bool fits = item.language != "en" && m.stat->local && IsWeapon(item.category);
+            if (!general || (fits && !general->stat->local)) general = &m;
         } else if (!condition.empty() && ConditionHolds(condition, item)) {
             return &m;
         }
@@ -194,11 +213,14 @@ bool MatchStat(std::string line, const std::string& type, const GameData& data, 
             else { text += '#'; values.push_back(numbers[index]); }
             ++index;
         }
-        const std::vector<StatMatch>* matches = data.FindStat(text);
+        const std::vector<StatMatch>* matches = data.FindStat(text, item.language);
         const StatMatch* match = matches ? ChooseStat(*matches, type, item) : nullptr;
         if (!match) continue;
 
         out.stat = match->stat;
+        out.english = match->stat->ref;
+        for (size_t at = out.english.find('#'), n = 0; at != std::string::npos && n < values.size(); at = out.english.find('#', at), ++n)
+            out.english.replace(at, 1, values[n].text);
         out.tradeId = TradeId(*match->stat, type);
         out.decimals = match->stat->decimals;
         if (match->stat->option && match->constant) {
@@ -232,6 +254,17 @@ bool MatchStat(std::string line, const std::string& type, const GameData& data, 
     return false;
 }
 
+// "1,5%" -> "1.5%"
+std::string DecimalPoints(std::string line) {
+    for (size_t i = 1; i + 1 < line.size(); ++i) {
+        if (line[i] != ',' || !IsDigit(line[i - 1]) || !IsDigit(line[i + 1])) continue;
+        size_t after = 0;
+        while (i + 1 + after < line.size() && IsDigit(line[i + 1 + after])) ++after;
+        if (after < 3) line[i] = '.';
+    }
+    return line;
+}
+
 // "+8(5-8) to Strength" -> "+8 to Strength"
 std::string DisplayText(const std::string& line) {
     std::string out;
@@ -249,12 +282,15 @@ void ParseStatLines(Lines lines, const std::string& type, char affix, int tier, 
     // Reminder texts stand in parentheses, over one or more lines.
     bool reminder = false;
     std::erase_if(lines, [&](const std::string& line) {
-        if (line.starts_with("(")) reminder = true;
+        if (line.starts_with("(") || line.starts_with(kWideOpen)) reminder = true;
         const bool drop = reminder;
-        if (line.ends_with(")")) reminder = false;
+        if (line.ends_with(")") || line.ends_with(kWideClose)) reminder = false;
         return drop;
     });
 
+    const auto scalable = [&](std::string line) {
+        return StripSuffix(line, data.WordsOf(item.language).unscalable) ? Trim(line) : line;
+    };
     for (size_t start = 0; start < lines.size();) {
         ParsedStat stat;
         stat.type = type;
@@ -264,17 +300,15 @@ void ParseStatLines(Lines lines, const std::string& type, char affix, int tier, 
         size_t used = 0;
         for (size_t end = start; end < lines.size() && !used; ++end) {   // one stat can span lines
             joined += (end == start ? "" : "\n") + lines[end];
-            std::string line = joined;
-            StripSuffix(line, kUnscalable);
-            if (MatchStat(line, type, data, item, stat)) {
+            const std::string line = scalable(joined);
+            if (MatchStat(line, type, data, item, stat) ||
+                (item.language != "en" && MatchStat(DecimalPoints(line), type, data, item, stat))) {
                 stat.text = DisplayText(line);
                 used = end - start + 1;
             }
         }
         if (!used) {
-            std::string line = lines[start];
-            StripSuffix(line, kUnscalable);
-            stat.text = DisplayText(line);
+            stat.text = DisplayText(scalable(lines[start]));
             used = 1;
         }
         item.stats.push_back(std::move(stat));
@@ -283,6 +317,7 @@ void ParseStatLines(Lines lines, const std::string& type, char affix, int tier, 
 }
 
 // Removes the " (rune)" kind of tag from every line; returns the modifier type it names, or "".
+// The game writes these in English in every language.
 std::string StripTypeTags(Lines& lines) {
     static constexpr std::pair<std::string_view, const char*> kTags[] = {
         { " (enchant)", "enchant" },     { " (implicit)", "implicit" }, { " (fractured)", "fractured" },
@@ -297,18 +332,29 @@ std::string StripTypeTags(Lines& lines) {
 }
 
 // { Fractured Suffix Modifier "of the Ice" (Tier: 2) — Elemental, Cold }
-std::string ParseModHeader(const std::string& line, char& affix, int& tier) {
-    std::string head = line.substr(1, line.size() - 2);
-    head = Trim(std::string_view(head).substr(0, head.find(kEmDash)));
+// { Mod. de sufijo "de hielo" fracturado (Grado: 2) — Elementales, Hielo }
+std::string ParseModHeader(const std::string& line, const Words& words, char& affix, int& tier) {
+    std::string kind = line.substr(1, line.size() - 2);
+    kind.resize((std::min)(kind.find(kEmDash), kind.size()));
+    // The name goes first: it can hold any word.
+    for (const auto& [open, close] : { std::pair<std::string_view, std::string_view>{ "\"", "\"" }, { "\xC2\xAB", "\xC2\xBB" } }) {
+        const size_t from = kind.find(open);
+        const size_t to = from == std::string::npos ? from : kind.find(close, from + open.size());
+        if (to != std::string::npos) kind.erase(from, to + close.size() - from);
+    }
     tier = 0;
-    if (const size_t at = head.find("(Tier: "); at != std::string::npos) tier = std::atoi(head.c_str() + at + 7);
-    const std::string kind = Trim(std::string_view(head).substr(0, (std::min)(head.find('"'), head.find('('))));
-    affix = kind.find("Prefix") != std::string::npos ? 'P' : kind.find("Suffix") != std::string::npos ? 'S' : '\0';
-    if (kind.starts_with("Fractured")) return "fractured";
-    if (kind.starts_with("Desecrated")) return "desecrated";
-    if (kind.starts_with("Crafted")) return "crafted";
-    if (kind == "Implicit Modifier") return "implicit";
-    if (kind == "Corruption Enhancement" || kind == "Enhancement") return "enchant";
+    if (const size_t open = kind.find('('); open != std::string::npos) {
+        std::string value;
+        if (After(kind.substr(open + 1), words.tier, value)) tier = std::atoi(value.c_str());
+        kind.resize(open);
+    }
+    const auto has = [&](const std::string& word) { return kind.find(word) != std::string::npos; };
+    affix = has(words.prefix) ? 'P' : has(words.suffix) ? 'S' : '\0';
+    if (has(words.fractured)) return "fractured";
+    if (has(words.desecrated)) return "desecrated";
+    if (has(words.crafted)) return "crafted";
+    if (has(words.implicit)) return "implicit";
+    if (has(words.corruption) || has(words.enhancement)) return "enchant";
     return "explicit";
 }
 
@@ -316,13 +362,14 @@ bool IsModHeader(const std::string& line) { return line.starts_with("{") && line
 
 bool ParseModSection(const Lines& section, const GameData& data, Item& item) {
     const std::string plain = item.category == "Relic" ? "sanctum" : "explicit";
+    const Words& words = data.WordsOf(item.language);
     if (std::any_of(section.begin(), section.end(), IsModHeader)) {
         for (size_t i = 0; i < section.size();) {
             char affix = 0;
             int tier = 0;
             std::string type = plain;
             if (IsModHeader(section[i])) {
-                type = ParseModHeader(section[i++], affix, tier);
+                type = ParseModHeader(section[i++], words, affix, tier);
                 item.prefixes += affix == 'P';
                 item.suffixes += affix == 'S';
                 if (type == "explicit") type = plain;
@@ -335,7 +382,7 @@ bool ParseModSection(const Lines& section, const GameData& data, Item& item) {
         }
         return true;
     }
-    if (section.front().starts_with("Grants Skill: ")) {
+    if (std::string skill; After(section.front(), words.grantsSkill, skill)) {
         ParseStatLines(section, "skill", 0, 0, data, item);
         return true;
     }
@@ -348,101 +395,138 @@ bool ParseModSection(const Lines& section, const GameData& data, Item& item) {
 
 // ---- Properties ------------------------------------------------------------------------------
 
-void ParseProperty(const std::string& line, Item& item) {
+void ParseProperty(const std::string& line, const Words& w, Item& item) {
     std::string v;
-    if (After(line, "Item Level: ", v)) item.itemLevel = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Quality", v)) item.quality = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Stack Size: ", v)) item.stack = (std::max)(1, static_cast<int>(FirstNumber(v)));
-    else if (After(line, "Physical Damage: ", v)) item.physicalDamage = AverageDamage(v);
-    else if (After(line, "Elemental Damage: ", v) || After(line, "Fire Damage: ", v) ||
-             After(line, "Cold Damage: ", v) || After(line, "Lightning Damage: ", v))
+    const auto whole = [&] { return static_cast<int>(FirstNumber(v)); };
+    if (After(line, w.itemLevel, v)) item.itemLevel = whole();
+    else if (line.starts_with(w.quality)) { v = line; item.quality = whole(); }    // "Quality (Cold Modifiers): +20%"
+    else if (After(line, w.stackSize, v)) item.stack = (std::max)(1, whole());
+    else if (After(line, w.physicalDamage, v)) item.physicalDamage = AverageDamage(v);
+    else if (After(line, w.elementalDamage, v) || After(line, w.fireDamage, v) || After(line, w.coldDamage, v) ||
+             After(line, w.lightningDamage, v))
         item.elementalDamage += AverageDamage(v);
-    else if (After(line, "Chaos Damage: ", v)) item.chaosDamage = AverageDamage(v);
-    else if (After(line, "Critical Hit Chance: ", v)) item.critChance = FirstNumber(v);
-    else if (After(line, "Reload Time: ", v)) item.reloadTime = FirstNumber(v);
-    else if (After(line, "Attacks per Second: ", v)) item.attacksPerSecond = FirstNumber(v);
-    else if (After(line, "Armour: ", v)) item.armour = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Evasion Rating: ", v)) item.evasion = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Energy Shield: ", v)) item.energyShield = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Runic Ward: ", v)) item.ward = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Block chance: ", v)) item.block = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Spirit: ", v)) item.spirit = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Sockets: ", v)) item.sockets = static_cast<int>(std::count(v.begin(), v.end(), 'S'));
-    else if (After(line, "Level: ", v) && item.rarity == Rarity::Gem) item.gemLevel = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Requires: Level ", v)) item.requiredLevel = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Revives Available: ", v)) item.revives = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Pack Size: ", v)) item.packSize = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Item Rarity: ", v)) item.dropRarity = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Monster Rarity: ", v)) item.monsterRarity = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Monster Effectiveness: ", v)) item.monsterEffect = static_cast<int>(FirstNumber(v));
-    else if (After(line, "Waystone Drop Chance: ", v)) item.waystoneChance = static_cast<int>(FirstNumber(v));
-    else if (line == "Corrupted" || line == "Unmodifiable") item.corrupted = true;
-    else if (line == "Twice Corrupted") item.corrupted = item.twiceCorrupted = true;
-    else if (line == "Sanctified") item.sanctified = true;
-    else if (line == "Fractured Item") item.fractured = true;
-    else if (line == "Mirrored") item.mirrored = true;
-    else if (line == "Unidentified" || line.starts_with("Unidentified (")) item.identified = false;
+    else if (After(line, w.chaosDamage, v)) item.chaosDamage = AverageDamage(v);
+    else if (After(line, w.critChance, v)) item.critChance = FirstNumber(v);
+    else if (After(line, w.reloadTime, v)) item.reloadTime = FirstNumber(v);
+    else if (After(line, w.attackSpeed, v)) item.attacksPerSecond = FirstNumber(v);
+    else if (After(line, w.armour, v)) item.armour = whole();
+    else if (After(line, w.evasion, v)) item.evasion = whole();
+    else if (After(line, w.energyShield, v)) item.energyShield = whole();
+    else if (After(line, w.ward, v)) item.ward = whole();
+    else if (After(line, w.block, v)) item.block = whole();
+    else if (After(line, w.spirit, v)) item.spirit = whole();
+    else if (After(line, w.sockets, v)) item.sockets = static_cast<int>(std::count(v.begin(), v.end(), 'S'));
+    else if (After(line, w.gemLevel, v) && item.rarity == Rarity::Gem) item.gemLevel = whole();
+    else if (After(line, w.required, v)) { if (v.starts_with(w.level)) item.requiredLevel = whole(); }
+    else if (After(line, w.revives, v)) item.revives = whole();
+    else if (After(line, w.packSize, v)) item.packSize = whole();
+    else if (After(line, w.dropRarity, v)) item.dropRarity = whole();
+    else if (After(line, w.monsterRarity, v)) item.monsterRarity = whole();
+    else if (After(line, w.monsterEffect, v)) item.monsterEffect = whole();
+    else if (After(line, w.waystoneChance, v)) item.waystoneChance = whole();
+    else if (line == w.corrupted || line == w.unmodifiable) item.corrupted = true;
+    else if (line == w.twiceCorrupted) item.corrupted = item.twiceCorrupted = true;
+    else if (line == w.sanctified) item.sanctified = true;
+    else if (line == w.fracturedItem) item.fractured = true;
+    else if (line == w.mirrored) item.mirrored = true;
+    else if (line == w.unidentified || line.starts_with(w.unidentified + " (")) item.identified = false;
 }
 
-// The base inside a magic item's name: the longest run of its words that names a base.
-std::string MagicBase(const std::string& name, const GameData& data) {
+// The items a name of the text stands for.
+std::vector<const ItemInfo*> FindNamed(const GameData& data, const Item& item, char ns, const std::string& name) {
+    if (item.language != "en") return data.FindTranslated(ns, name);
+    const ItemInfo* info = data.FindItem(ns, name);
+    return info ? std::vector<const ItemInfo*>{ info } : std::vector<const ItemInfo*>();
+}
+
+// The base inside a magic item's name: the longest run of its words that names a base. Japanese
+// and Thai put no spaces between words, so any run of letters can be one there.
+std::string MagicBase(const std::string& name, const GameData& data, const Item& item) {
+    const bool letters = item.language == "ja" || item.language == "th";
     std::vector<size_t> starts{ 0 };
-    for (size_t i = 0; i < name.size(); ++i)
-        if (name[i] == ' ') starts.push_back(i + 1);
+    for (size_t i = 1; i < name.size(); ++i)
+        if (letters ? (name[i] & 0xC0) != 0x80 : name[i - 1] == ' ') starts.push_back(i);
     std::string best;
     for (size_t first = 0; first < starts.size(); ++first) {
         for (size_t next = first + 1; next <= starts.size(); ++next) {
-            const size_t end = next == starts.size() ? name.size() : starts[next] - 1;
+            const size_t end = next == starts.size() ? name.size() : starts[next] - (letters ? 0 : 1);
             const std::string part = name.substr(starts[first], end - starts[first]);
             if (part.size() <= best.size()) continue;
-            const ItemInfo* info = data.FindItem('I', part);
-            if (info && !info->category.empty()) best = part;
+            for (const ItemInfo* info : FindNamed(data, item, 'I', part))
+                if (!info->category.empty()) best = part;
         }
     }
     return best;
 }
 
-void Identify(const GameData& data, const std::string& itemClass, Item& item) {
-    for (const std::string_view prefix : { "Superior ", "Exceptional " })
-        if (item.base.starts_with(prefix)) item.base.erase(0, prefix.size());
+// Sets the names of the text to their English ones, and what the tables know of the item.
+void Identify(const GameData& data, const std::string& itemClass, const std::string& choice, Item& item) {
+    const char ns = item.rarity == Rarity::Gem ? 'G' : 'I';
+    if (FindNamed(data, item, ns, item.base).empty()) {
+        for (const auto& [before, after] : data.WordsOf(item.language).qualities) {
+            if (item.base.size() <= before.size() + after.size() || !item.base.starts_with(before) || !item.base.ends_with(after)) continue;
+            item.base = Trim(std::string_view(item.base).substr(before.size(), item.base.size() - before.size() - after.size()));
+            break;
+        }
+    }
+    std::vector<const ItemInfo*> bases = FindNamed(data, item, ns, item.base);
+    if (bases.empty() && item.rarity == Rarity::Magic) {
+        if (const std::string base = MagicBase(item.base, data, item); !base.empty()) item.base = base;
+        bases = FindNamed(data, item, ns, item.base);
+    }
+    item.shownBase = item.base;
+    item.shownName = item.name.empty() ? item.base : item.name;
 
-    if (item.rarity == Rarity::Gem) {
-        if (const ItemInfo* gem = data.FindItem('G', item.base)) {
-            item.category = gem->category;
-            item.tradeTag = gem->tradeTag;
+    // Of several bases with this name, the one of the item's class, of this unique, or the one chosen.
+    const std::string category = CategoryOfClass(item.language == "en" ? itemClass : data.EnglishClass(itemClass));
+    const auto keep = [&](const auto& fits) {
+        if (bases.size() > 1 && std::any_of(bases.begin(), bases.end(), fits)) std::erase_if(bases, [&](const ItemInfo* b) { return !fits(b); });
+    };
+    keep([&](const ItemInfo* b) { return b->category == category; });
+    if (item.rarity == Rarity::Unique && !item.name.empty()) {
+        const std::vector<const ItemInfo*> uniques = FindNamed(data, item, 'U', item.name);
+        const auto ofBase = [&](const ItemInfo* u) {
+            return std::any_of(bases.begin(), bases.end(), [&](const ItemInfo* b) { return b->name == u->uniqueBase; });
+        };
+        if (const auto it = std::find_if(uniques.begin(), uniques.end(), ofBase); it != uniques.end()) {
+            item.name = (*it)->name;
+            keep([&](const ItemInfo* b) { return b->name == (*it)->uniqueBase; });
+            item.known = true;
+        } else if (!uniques.empty()) {
+            item.name = uniques.front()->name;
             item.known = true;
         }
-        item.name = item.base;
-        return;
     }
-    if (item.rarity == Rarity::Magic && !data.FindItem('I', item.base))
-        if (const std::string base = MagicBase(item.base, data); !base.empty()) item.base = base;
-
-    const ItemInfo* base = data.FindItem('I', item.base);
+    const ItemInfo* base = bases.empty() ? nullptr : bases.front();
+    for (const ItemInfo* b : bases)
+        if (b->name == choice) base = b;
+    for (const ItemInfo* b : bases)
+        if (b != base && b->name != base->name) item.otherBases.push_back(b->name);
     if (base) {
+        item.base = base->name;
         item.category = base->category;
         item.tradeTag = base->tradeTag;
+        item.known = true;
+        item.knownBase = ns == 'I';
     }
-    if (item.category.empty()) item.category = CategoryOfClass(itemClass);   // a base newer than the tables
-    item.known = item.knownBase = base != nullptr;
-    if (item.rarity == Rarity::Unique && data.FindItem('U', item.name)) item.known = true;
-    if (item.name.empty()) item.name = item.base;
+    if (item.category.empty() && ns == 'I') item.category = category;   // a base newer than the tables
+    if (item.name.empty() || ns == 'G') item.name = item.base;
 }
 
 }  // namespace
 
-bool LooksLikeItem(const std::string& text) {
-    return text.starts_with("Item Class: ") || text.starts_with("Rarity: ");
-}
+bool LooksLikeItem(const std::string& text) { return !LanguageOf(text).empty(); }
 
-bool ParseItem(const std::string& text, const GameData& data, Item& item) {
+bool ParseItem(const std::string& text, const GameData& data, Item& item, const std::string& base) {
     item = Item();
-    if (!LooksLikeItem(text)) return false;
-    std::vector<Lines> sections = SplitSections(text);
+    item.language = LanguageOf(text);
+    if (item.language.empty() || (item.language != "en" && item.language != data.Language())) return false;
+    const Words& words = data.WordsOf(item.language);
+    std::vector<Lines> sections = SplitSections(text, item.language != "en");
     if (sections.empty()) return false;
 
     // An item the character cannot use puts its warning, and a separator, before the name.
-    if (sections.size() > 1 && sections[0].back().starts_with("You cannot use this item")) {
+    if (sections.size() > 1 && sections[0].back().starts_with(words.cannotUse)) {
         sections[0].pop_back();
         sections[0].insert(sections[0].end(), sections[1].begin(), sections[1].end());
         sections.erase(sections.begin() + 1);
@@ -452,24 +536,28 @@ bool ParseItem(const std::string& text, const GameData& data, Item& item) {
     std::string itemClass;
     for (const std::string& line : sections[0]) {
         std::string rarity;
-        if (After(line, "Item Class: ", itemClass)) continue;
-        if (!After(line, "Rarity: ", rarity)) { names.push_back(line); continue; }
-        if (rarity == "Normal" || rarity == "Quest") item.rarity = Rarity::Normal;
-        else if (rarity == "Magic") item.rarity = Rarity::Magic;
-        else if (rarity == "Rare") item.rarity = Rarity::Rare;
-        else if (rarity == "Unique") item.rarity = Rarity::Unique;
-        else if (rarity == "Currency") item.rarity = Rarity::Currency;
-        else if (rarity == "Gem") item.rarity = Rarity::Gem;
+        if (After(line, words.itemClass, itemClass)) continue;
+        // The Thai game writes this one in English.
+        if (!After(line, words.rarity, rarity) && !After(line, "Rarity", rarity)) { names.push_back(line); continue; }
+        for (const Words& w : { std::cref(words), std::cref(data.WordsOf("en")) }) {
+            if (item.rarity != Rarity::None) break;
+            if (rarity == w.normal || rarity == w.quest) item.rarity = Rarity::Normal;
+            else if (rarity == w.magic) item.rarity = Rarity::Magic;
+            else if (rarity == w.rare) item.rarity = Rarity::Rare;
+            else if (rarity == w.unique) item.rarity = Rarity::Unique;
+            else if (rarity == w.currency) item.rarity = Rarity::Currency;
+            else if (rarity == w.gem) item.rarity = Rarity::Gem;
+        }
     }
     if (names.empty() || item.rarity == Rarity::None) return false;
     if (names.size() > 1) item.name = names[0];
     item.base = names.back();
-    Identify(data, itemClass, item);
+    Identify(data, itemClass, base, item);
 
     for (size_t i = 1; i < sections.size(); ++i) {
         const bool carriesMods = item.rarity != Rarity::Currency && item.rarity != Rarity::Gem;
         if (carriesMods && ParseModSection(sections[i], data, item)) continue;
-        for (const std::string& line : sections[i]) ParseProperty(line, item);
+        for (const std::string& line : sections[i]) ParseProperty(line, words, item);
     }
     return true;
 }

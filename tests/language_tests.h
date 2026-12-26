@@ -164,6 +164,24 @@ static std::string FullQuery(const Item& item) {
     return json::parse(BuildQuery(item, filters, options)).dump(1);
 }
 
+// Each English text with a plain number, and whether the language has such a text for it.
+static std::vector<std::pair<std::string, bool>> SignsOf(const std::filesystem::path& folder, const std::string& code) {
+    const auto read = [](const std::filesystem::path& path) { std::ifstream f(path, std::ios::binary); return json::parse(f); };
+    const auto plain = [](const json& texts, int negated) {
+        return std::any_of(texts.begin(), texts.end(), [&](const json& t) { return t[0].get<std::string>().find('#') != std::string::npos && t[1].is_null() && t[2] == negated; });
+    };
+    std::map<std::string, bool> english;
+    for (const json& s : read(folder / "stats.json")) {
+        std::string lowest = "~";
+        for (const auto& [type, id] : s["t"].items()) lowest = (std::min)(lowest, id.get<std::string>());
+        english[s["r"].get<std::string>() + lowest] = plain(s["m"], 0);
+    }
+    std::vector<std::pair<std::string, bool>> out;
+    for (const json& s : read(folder / "lang" / (code + ".json")).at("stats"))
+        if (english[s[0].get<std::string>() + s[1].get<std::string>()]) out.emplace_back(s[0], plain(s[2], 0) || !plain(s[2], 1));
+    return out;
+}
+
 static void TestLanguage(const std::string& code) {
     const std::filesystem::path folder = g_repo / "Plugins" / "PriceCheck" / "data";
     GameData data;
@@ -223,6 +241,17 @@ static void TestLanguage(const std::string& code) {
         const Item magic = parse("Rings", w, "Xyz " + local + " Zyx", "", "");
         CHECK(magic.base == "Sapphire Ring" && magic.otherBases.empty());
     }
+
+    // As the game itself writes them, which the tables' source does not always have.
+    if (code == "pt_BR") CHECK(parse("Rings", w, data.Translated('I', "Sapphire Ring") + " de Qualidade Superior").base == "Sapphire Ring");
+    if (code == "pt_BR") CHECK(parse("Rings", w, data.Translated('I', "Sapphire Ring") + " Superior").base == "Sapphire Ring");
+    if (code == "fr") {
+        Item i;
+        CHECK(ParseItem(w.itemClass + " : Arcs\r\n" + w.rarity + " : Rare\r\nX\r\nY\r\n--------\r\nD\xC3\xA9g\xC3\xA2ts de Chaos : 10-20\r\n--------\r\n", data, i) && i.chaosDamage == 15.0);
+    }
+    // Where English has the plain text ("increased") the translation has one too.
+    for (const auto& [english, texts] : SignsOf(folder, code))
+        if (!texts) { ++g_failed; std::printf("%s: only the negated text of: %s\n", code.c_str(), english.c_str()); }
 
     // Every text of the tables, each with a number, is found as the stat it belongs to or as one the
     // game writes with the same words.

@@ -1,4 +1,7 @@
-// Keeps requests under the limits the trade site states in its X-Rate-Limit-* headers.
+// Keeps requests under the limits the trade site states in its X-Rate-Limit-* headers. The site counts
+// by address, and other programs on it (the host itself, a browser) need their share: of a limit over
+// hours half is the plugin's budget, and of the short ones it takes most while the budget is fresh
+// and less and less as it runs out.
 // Not thread-safe: one owner thread.
 #pragma once
 
@@ -20,11 +23,19 @@ public:
     // Zero when a request may be sent now.
     std::chrono::seconds Wait(Clock::time_point now) const {
         Clock::time_point ready = (std::max)(now, m_blockedUntil);
+        const auto within = [&](const Rule& rule) {
+            return std::find_if(m_sent.begin(), m_sent.end(), [&](auto t) { return t + std::chrono::seconds(rule.seconds) > now; });
+        };
+        double spent = 0.0;   // of the budget
+        for (const Rule& rule : m_rules)
+            if (rule.seconds >= kLong) spent = (std::max)(spent, static_cast<double>(m_sent.end() - within(rule)) / (std::max)(1, rule.max / 2));
+        // 80% of a short limit until half of the budget is gone, then down to 30%.
+        const double share = 0.8 - (std::clamp(spent, 0.5, 1.0) - 0.5);
         for (const Rule& rule : m_rules) {
             const auto window = std::chrono::seconds(rule.seconds);
-            // One request of every limit stays free, for a browser on the same connection.
-            const size_t allowed = static_cast<size_t>((std::max)(1, rule.max - 1));
-            const auto first = std::find_if(m_sent.begin(), m_sent.end(), [&](auto t) { return t + window > now; });
+            const int most = rule.seconds >= kLong ? rule.max / 2 : static_cast<int>(rule.max * share + 1e-6);
+            const size_t allowed = static_cast<size_t>((std::max)(1, most));
+            const auto first = within(rule);
             const size_t used = static_cast<size_t>(m_sent.end() - first);
             if (used >= allowed) ready = (std::max)(ready, *(first + (used - allowed)) + window);
         }
@@ -67,6 +78,7 @@ public:
     }
 
 private:
+    static constexpr int kLong = 3600;      // seconds: a limit over this long is a budget
     struct Triple { int a = 0, b = 0, c = 0; };
 
     static std::vector<Triple> Parse(const std::string& text) {

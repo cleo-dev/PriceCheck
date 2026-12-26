@@ -220,7 +220,7 @@ void ItemCopier::Run() {
             registeredKey = registered ? key : 0;   // a refused key is tried again on the next round
             registeredModifiers = modifiers;
         }
-        if (const bool wantTyping = ours && m_typing; wantTyping == typing.empty()) {
+        if (const bool wantTyping = ours && !active && m_typing; wantTyping == typing.empty()) {
             for (const int id : typing) UnregisterHotKey(nullptr, id);
             typing.clear();
             if (wantTyping)

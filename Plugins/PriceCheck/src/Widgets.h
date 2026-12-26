@@ -84,12 +84,29 @@ inline void Draw(ImVec2 pos, ImU32 color, std::string_view text, float scale = 1
                                         color, text.data(), text.data() + text.size());
 }
 
-// One line in the middle of the space left, at another size if wanted.
+// The lines of a text broken at `width`, each with its own width.
+inline std::vector<std::pair<std::string_view, float>> Wrap(std::string_view text, float width, float scale = 1.0f) {
+    std::vector<std::pair<std::string_view, float>> lines;
+    const char* at = text.data();
+    const char* const end = at + text.size();
+    while (at < end) {
+        const char* next = ImGui::GetFont()->CalcWordWrapPosition(ImGui::GetFontSize() * scale, at, end, width);
+        if (next == at) ++next;
+        const std::string_view line(at, static_cast<size_t>(next - at));
+        lines.emplace_back(line, Measure(line, scale).x);
+        for (at = next; at < end && *at == ' ';) ++at;
+    }
+    return lines;
+}
+
+// Text in the middle of the space left, at another size if wanted; long ones take several lines.
 inline void Centered(std::string_view text, ImU32 color, float scale = 1.0f) {
-    const ImVec2 size = Measure(text, scale), pos = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    Draw(ImVec2(pos.x + (width - size.x) * 0.5f, pos.y), color, text, scale);
-    ImGui::Dummy(ImVec2(width, size.y));
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x, height = ImGui::GetFontSize() * scale;
+    const auto lines = Wrap(text, width, scale);
+    for (size_t i = 0; i < lines.size(); ++i)
+        Draw(ImVec2(pos.x + (width - lines[i].second) * 0.5f, pos.y + height * static_cast<float>(i)), color, lines[i].first, scale);
+    ImGui::Dummy(ImVec2(width, height * static_cast<float>((std::max)(size_t{ 1 }, lines.size()))));
 }
 
 // A thin line that fades out to both sides.
@@ -119,16 +136,8 @@ inline bool Line(const char* id, const std::vector<Span>& spans, float centerX, 
     std::vector<std::pair<std::string_view, float>> lines;   // text and width; of the only span
     float widest = 0.0f;
     if (spans.size() == 1) {
-        const char* at = spans[0].text.c_str();
-        const char* const end = at + spans[0].text.size();
-        while (at < end) {
-            const char* next = ImGui::GetFont()->CalcWordWrapPosition(height, at, end, width);
-            if (next == at) ++next;
-            const std::string_view line(at, static_cast<size_t>(next - at));
-            lines.emplace_back(line, Measure(line).x);
-            widest = (std::max)(widest, lines.back().second);
-            for (at = next; at < end && *at == ' ';) ++at;
-        }
+        lines = Wrap(spans[0].text, width);
+        for (const auto& line : lines) widest = (std::max)(widest, line.second);
     } else {
         for (const Span& s : spans) widest += Measure(s.text).x;
     }

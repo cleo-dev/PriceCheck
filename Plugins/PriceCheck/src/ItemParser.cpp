@@ -32,10 +32,11 @@ bool StripSuffix(std::string& s, std::string_view suffix) {
     return true;
 }
 
-// The text after "<label>:", when the line starts with it. French puts a space before the colon,
-// Japanese can use a wide one.
+// The text after "<label>:", when the line starts with it, in capitals or not. French puts a space
+// before the colon, Japanese can use a wide one.
 bool After(const std::string& line, std::string_view label, std::string& rest) {
-    if (!line.starts_with(label)) return false;
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+    if (line.size() < label.size() || !std::equal(label.begin(), label.end(), line.begin(), [&](char a, char b) { return lower(a) == lower(b); })) return false;
     size_t at = line.find_first_not_of(' ', label.size());
     if (at == std::string::npos) return false;
     if (line[at] == ':') ++at;
@@ -439,9 +440,10 @@ std::vector<const ItemInfo*> FindNamed(const GameData& data, const Item& item, c
     return info ? std::vector<const ItemInfo*>{ info } : std::vector<const ItemInfo*>();
 }
 
-// The base inside a magic item's name: the longest run of its words that names a base. Japanese
-// and Thai put no spaces between words, so any run of letters can be one there.
-std::string MagicBase(const std::string& name, const GameData& data, const Item& item) {
+// The base inside a magic item's name: the longest run of its words that names a base of the item's
+// category ("Sanguine Iron Ring" is a ring, not the currency Sanguine Iron). Japanese and Thai put
+// no spaces between words, so any run of letters can be one there.
+std::string MagicBase(const std::string& name, const std::string& category, const GameData& data, const Item& item) {
     const bool letters = item.language == "ja" || item.language == "th";
     std::vector<size_t> starts{ 0 };
     for (size_t i = 1; i < name.size(); ++i)
@@ -453,7 +455,7 @@ std::string MagicBase(const std::string& name, const GameData& data, const Item&
             const std::string part = name.substr(starts[first], end - starts[first]);
             if (part.size() <= best.size()) continue;
             for (const ItemInfo* info : FindNamed(data, item, 'I', part))
-                if (!info->category.empty()) best = part;
+                if (category.empty() ? !info->category.empty() && info->category != "Currency" : info->category == category) best = part;
         }
     }
     return best;
@@ -462,23 +464,28 @@ std::string MagicBase(const std::string& name, const GameData& data, const Item&
 // Sets the names of the text to their English ones, and what the tables know of the item.
 void Identify(const GameData& data, const std::string& itemClass, const std::string& choice, Item& item) {
     const char ns = item.rarity == Rarity::Gem ? 'G' : 'I';
+    const std::string category = CategoryOfClass(item.language == "en" ? itemClass : data.EnglishClass(itemClass));
     if (FindNamed(data, item, ns, item.base).empty()) {
+        // The first that leaves a known name, or the first that fits.
+        std::string plain;
         for (const auto& [before, after] : data.WordsOf(item.language).qualities) {
             if (item.base.size() <= before.size() + after.size() || !item.base.starts_with(before) || !item.base.ends_with(after)) continue;
-            item.base = Trim(std::string_view(item.base).substr(before.size(), item.base.size() - before.size() - after.size()));
-            break;
+            const std::string rest = Trim(std::string_view(item.base).substr(before.size(), item.base.size() - before.size() - after.size()));
+            const bool known = !FindNamed(data, item, ns, rest).empty();
+            if (plain.empty() || known) plain = rest;
+            if (known) break;
         }
+        if (!plain.empty()) item.base = plain;
     }
     std::vector<const ItemInfo*> bases = FindNamed(data, item, ns, item.base);
     if (bases.empty() && item.rarity == Rarity::Magic) {
-        if (const std::string base = MagicBase(item.base, data, item); !base.empty()) item.base = base;
+        if (const std::string base = MagicBase(item.base, category, data, item); !base.empty()) item.base = base;
         bases = FindNamed(data, item, ns, item.base);
     }
     item.shownBase = item.base;
     item.shownName = item.name.empty() ? item.base : item.name;
 
     // Of several bases with this name, the one of the item's class, of this unique, or the one chosen.
-    const std::string category = CategoryOfClass(item.language == "en" ? itemClass : data.EnglishClass(itemClass));
     const auto keep = [&](const auto& fits) {
         if (bases.size() > 1 && std::any_of(bases.begin(), bases.end(), fits)) std::erase_if(bases, [&](const ItemInfo* b) { return !fits(b); });
     };

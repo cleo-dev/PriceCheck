@@ -23,7 +23,7 @@ O jogo pode estar em inglês, português (Brasil), russo, espanhol, coreano, ale
 
 O atalho só existe enquanto o jogo está em primeiro plano. O plugin manda o comando de copiar do próprio jogo (Ctrl+Alt+C), lê o texto do item e devolve o que estava na sua área de transferência. Enquanto você digita um número na janela, as teclas numéricas vão para ela e não para o jogo. Quando você solta o atalho, ele avisa de novo ao jogo que o Alt foi solto, porque o jogo mantém o tooltip do item na tela enquanto acha que o Alt está pressionado.
 
-A busca usa a API do site oficial, pathofexile2.com, sem login: o plugin nunca pede um. Os nomes das ligas vêm do poe.ninja. O site limita as buscas por endereço de internet: 5 em 10 s, 15 em 1 min, 30 em 5 min e 600 em 6 h. Quem passa disso fica bloqueado por um tempo (30 min no limite de 5 min), então o plugin para antes e avisa quanto falta. Outros programas de preço na mesma rede gastam o mesmo limite.
+A busca usa a API do site oficial, pathofexile2.com, sem login: o plugin nunca pede um. Os nomes das ligas vêm do poe.ninja. O site limita as buscas por endereço de internet: 5 em 10 s, 15 em 1 min, 30 em 5 min e 600 em 6 h. Quem passa disso fica bloqueado por um tempo (30 min no limite de 5 min), então o plugin para bem antes e avisa quanto falta: usa no máximo 300 buscas em 6 h e, depois da metade delas, deixa passar cada vez menos seguidas. Assim sobra espaço para outros programas no mesmo endereço. "Buscar na hora" vem desligado: a janela abre com o item e busca quando você clica em **Buscar**. Outros programas de preço na mesma rede gastam o mesmo limite.
 
 O site conta dano e defesas como seriam com 20% de qualidade, e a busca faz o mesmo ("Q20" na janela).
 

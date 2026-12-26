@@ -215,24 +215,27 @@ bool RepairQuery(std::string& query, const std::string& message, const std::stri
 }
 
 std::vector<std::string> ParseLeagues(const std::string& body) {
+    // A field can be missing, null or of another type.
+    const auto text = [](const json& of, const char* key) { const auto it = of.find(key); return it != of.end() && it->is_string() ? it->get<std::string>() : std::string(); };
+    const auto flag = [](const json& of, const char* key) { const auto it = of.find(key); return it != of.end() && it->is_boolean() && it->get<bool>(); };
     std::vector<std::string> leagues;
     const json answer = json::parse(body, nullptr, false);
     if (answer.is_object() && answer.contains("economyLeagues") && answer["economyLeagues"].is_array()) {
         for (const json& league : answer["economyLeagues"]) {
             if (!league.is_object()) continue;
-            const std::string name = league.value("name", "");
+            const std::string name = text(league, "name");
             // The trade site has no early access leagues.
-            if (name.empty() || name.ends_with("Early Access") || league.value("isPrivate", false)) continue;
+            if (name.empty() || name.ends_with("Early Access") || flag(league, "isPrivate")) continue;
             // The current softcore league is the one poe.ninja follows.
-            if (league.value("indexed", false) && !league.value("hardcore", false)) leagues.insert(leagues.begin(), name);
+            if (flag(league, "indexed") && !flag(league, "hardcore")) leagues.insert(leagues.begin(), name);
             else leagues.push_back(name);
         }
         return leagues;
     }
     if (!answer.is_object() || !answer.contains("result") || !answer["result"].is_array()) return leagues;
     for (const json& league : answer["result"])
-        if (league.is_object() && league.value("realm", "") == "poe2")
-            if (const std::string id = league.value("id", ""); !id.empty()) leagues.push_back(id);
+        if (league.is_object() && text(league, "realm") == "poe2")
+            if (const std::string id = text(league, "id"); !id.empty()) leagues.push_back(id);
     return leagues;
 }
 
@@ -282,10 +285,8 @@ TradeService::TradeService(const std::filesystem::path& cache) : m_leagueFile(ca
         if (const auto saved = ReadFile(m_leagueFile)) {
             std::vector<std::string> leagues = ParseLeagues(*saved);
             std::lock_guard lock(m_mutex);
-            m_leagues = std::move(leagues);
+            if (!m_leaguesFresh) m_leagues = std::move(leagues);
         }
-        HttpClient http(kHost, m_worker.Stop());
-        LoadLeagues(http);
     });
 }
 
@@ -380,33 +381,60 @@ void TradeService::Post(unsigned generation, std::function<void(HttpClient&)> jo
     });
 }
 
-void TradeService::LoadLeagues(HttpClient& http) {
-    // The site gives its list to those with a login only; poe.ninja has the same leagues.
-    HttpResponse r = http.Get(L"/api/trade/data/leagues");
+void TradeService::RefreshLeagues() {
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_leaguesLoading || Clock::now() < m_leaguesUntil) return;
+        m_leaguesLoading = true;
+    }
+    m_leagueWorker.Post([this] { LoadLeagues(); });
+}
+
+// The trade site gives its list to those with a login only; poe.ninja has the same leagues.
+void TradeService::LoadLeagues() {
+    const HttpResponse r = HttpClient(L"poe.ninja", m_leagueWorker.Stop()).Get(L"/poe2/api/data/index-state");
     std::vector<std::string> leagues;
     if (r.ok && r.status == 200) leagues = ParseLeagues(r.body);
-    if (leagues.empty()) {
-        r = HttpClient(L"poe.ninja", m_worker.Stop()).Get(L"/poe2/api/data/index-state");
-        if (r.ok && r.status == 200) leagues = ParseLeagues(r.body);
-    }
-    if (leagues.empty()) {   // the known ones stay; ask again when the site allows it
-        const int wait = std::atoi(Header(r, "retry-after").c_str());
-        m_leaguesUntil = Clock::now() + std::chrono::seconds(std::clamp(wait, 20, 3600));
+    if (!leagues.empty()) WriteFileSafely(m_leagueFile, r.body);
+    std::lock_guard lock(m_mutex);
+    m_leaguesLoading = false;
+    if (leagues.empty()) {   // the known ones stay
+        m_leaguesUntil = Clock::now() + std::chrono::seconds(std::clamp(std::atoi(Header(r, "retry-after").c_str()), 20, 3600));
         return;
     }
     m_leaguesUntil = Clock::now() + kLeagueTime;
-    WriteFileSafely(m_leagueFile, r.body);
-    std::lock_guard lock(m_mutex);
+    m_leaguesFresh = true;
     m_leagues = std::move(leagues);
 }
 
-// The league to search: the wanted one while it exists, otherwise the current softcore league.
-std::string TradeService::ResolveLeague(HttpClient& http, const std::string& wanted) {
-    if (Clock::now() >= m_leaguesUntil) LoadLeagues(http);
+bool TradeService::WaitForLeagues() {
+    RefreshLeagues();
+    while (true) {
+        {
+            std::lock_guard lock(m_mutex);
+            if (!m_leaguesLoading) return true;
+        }
+        if (!m_worker.Sleep(20)) return false;
+    }
+}
+
+// The league to search: the wanted one while it exists, otherwise the current softcore league. A
+// known list, if only the saved one, serves at once; "" when there is neither a list nor a wish.
+std::string TradeService::ResolveLeague(const std::string& wanted) {
+    if (Leagues().empty() && wanted.empty()) WaitForLeagues();
+    else RefreshLeagues();
     const std::vector<std::string> leagues = Leagues();
     if (leagues.empty()) return wanted;
     const bool exists = std::find(leagues.begin(), leagues.end(), wanted) != leagues.end();
     return exists ? wanted : leagues.front();
+}
+
+void TradeService::FailLeagues(SearchState& state, unsigned generation) {
+    {
+        std::lock_guard lock(m_mutex);
+        state.retryAt = m_leaguesUntil;
+    }
+    Fail(state, SearchError::Leagues, generation);
 }
 
 void TradeService::Fail(SearchState& state, SearchError error, unsigned generation) {
@@ -472,19 +500,31 @@ bool TradeService::FromCache(const std::string& key, unsigned generation) {
 
 void TradeService::RunSearch(HttpClient& http, const std::string& wanted, std::string query, const std::string& fallback, unsigned generation) {
     SearchState state;
-    state.league = ResolveLeague(http, wanted);
-    if (state.league.empty()) return Fail(state, SearchError::Network, generation);
+    state.league = ResolveLeague(wanted);
+    if (state.league.empty()) return FailLeagues(state, generation);
     state.key = state.league + '\n' + query;
     if (FromCache(state.key, generation)) return;
 
-    const std::wstring path = L"/api/trade/search/poe2/" + Widen(UrlEncode(state.league));
+    std::wstring path = L"/api/trade/search/poe2/" + Widen(UrlEncode(state.league));
+    bool renewed = false;
     std::optional<HttpResponse> search;
     while (true) {
         search = Ask(http, m_searchLimit, path, &query, state, generation);
         if (!search) return;
         std::string message;
-        if (Classify(*search, message) != SearchError::Rejected || state.repairs >= 3 || !RepairQuery(query, message, fallback)) break;
-        ++state.repairs;
+        if (Classify(*search, message) != SearchError::Rejected) break;
+        if (state.repairs < 3 && RepairQuery(query, message, fallback)) {
+            ++state.repairs;
+            continue;
+        }
+        // The saved list can name a league that ended: the new one tells.
+        if (renewed || !WaitForLeagues()) break;
+        renewed = true;
+        const std::string league = ResolveLeague(wanted);
+        if (league == state.league) break;
+        state.league = league;
+        state.key = league + '\n' + query;
+        path = L"/api/trade/search/poe2/" + Widen(UrlEncode(league));
     }
     if (!Good(m_searchLimit, *search, state, generation)) return;
     const json answer = json::parse(search->body);
@@ -501,8 +541,8 @@ void TradeService::RunSearch(HttpClient& http, const std::string& wanted, std::s
 void TradeService::RunExchange(HttpClient& http, const std::string& wanted, const std::string& tag, unsigned generation) {
     SearchState state;
     state.exchange = true;
-    state.league = ResolveLeague(http, wanted);
-    if (state.league.empty()) return Fail(state, SearchError::Network, generation);
+    state.league = ResolveLeague(wanted);
+    if (state.league.empty()) return FailLeagues(state, generation);
     state.key = state.league + "\nexchange\n" + tag;
     if (FromCache(state.key, generation)) return;
 

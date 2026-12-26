@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdio>
 #include <functional>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,6 +27,17 @@ static std::atomic<HWND> g_front{ nullptr };
 static SHORT FakeKeyState(int key) { return static_cast<SHORT>(g_alt && (key == VK_RMENU || key == VK_MENU) ? 0x8000 : 0); }
 static HWND FakeFront() { return g_front; }
 static BOOL FakeSetFront(HWND window) { g_front = window; return TRUE; }
+static std::mutex g_takenMutex;
+static std::set<UINT> g_taken;                    // the virtual keys registered now
+static BOOL FakeRegister(HWND, int, UINT, UINT key) { std::lock_guard lock(g_takenMutex); g_taken.insert(key); return TRUE; }
+static BOOL FakeUnregister(HWND, int id) {
+    std::lock_guard lock(g_takenMutex);
+    if (id > 100) g_taken.erase(static_cast<UINT>(id - 100));   // kTypingId and the key
+    return TRUE;
+}
+static bool Taken(UINT key) { std::lock_guard lock(g_takenMutex); return g_taken.contains(key); }
+#define RegisterHotKey FakeRegister
+#define UnregisterHotKey FakeUnregister
 #define GetAsyncKeyState FakeKeyState
 #define GetForegroundWindow FakeFront
 #define SetForegroundWindow FakeSetFront
@@ -131,6 +144,19 @@ static int Inside() {
     CHECK(!copier.KeysHeld() && g_keys.size() == 4);       // the window takes the mouse after a second; no release yet
     g_alt = false;
     CHECK(released(200));
+
+    // The number keys are taken while our window is in front and never while the game is.
+    copier.SetTyping(true);
+    Sleep(150);
+    CHECK(!Taken('1') && !Taken(VK_TAB) && !Taken(VK_RETURN) && copier.GameInFront());
+    g_front = window;
+    Sleep(150);
+    CHECK(Taken('1') && Taken(VK_TAB) && Taken(VK_RETURN) && !copier.GameInFront());
+    g_front = game;                                        // by a right click, Alt+Tab or anything else
+    Sleep(150);
+    CHECK(!Taken('1') && !Taken(VK_TAB) && !Taken(VK_RETURN));
+    copier.SetTyping(false);
+    CHECK(!Taken(VK_ESCAPE));
 
     if (g_gameThread.joinable()) g_gameThread.join();
     std::printf(g_failed ? "%d FAILED\n" : "clipboard: all passed\n", g_failed);

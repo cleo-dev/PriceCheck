@@ -9,7 +9,9 @@
 #include "../Plugins/PriceCheck/src/ItemParser.h"
 #include "../Plugins/PriceCheck/src/RateLimiter.h"
 #include "../Plugins/PriceCheck/src/TradeQuery.h"
+#define private public
 #include "../Plugins/PriceCheck/src/TradeService.h"
+#undef private
 #include "../Plugins/PriceCheck/src/Trends.h"
 
 #include <d3d11.h>
@@ -337,6 +339,17 @@ static void TestLimiter() {
     for (int i = 0; i < 4; ++i) { CHECK(limiter.Wait(t) == 0s); limiter.Sent(t); }
     CHECK(limiter.Wait(t) == 10s && limiter.Wait(t + 10s) == 0s);
 
+    // Half of a limit over hours is the budget; the short limits shrink as it runs out.
+    const auto inARow = [&](int spent) {
+        RateLimiter budget({ { 5, 10 } });
+        budget.Update("5:10:60,30:300:1800,600:21600:3600", "0:10:0,0:300:0," + std::to_string(spent) + ":21600:0", t);
+        int sent = 0;
+        while (sent < 10 && budget.Wait(t) == 0s) { budget.Sent(t); ++sent; }
+        return sent;
+    };
+    CHECK(inARow(0) == 4 && inARow(140) == 4);
+    CHECK(inARow(220) < 4 && inARow(220) >= 2 && inARow(290) == 1 && inARow(300) == 0);
+
     RateLimiter restarted({ { 5, 10 } });   // the site remembers what this program does not
     restarted.Update("5:10:60,30:300:1800", "1:10:0,29:300:0", t);
     CHECK(restarted.Wait(t) > 200s && restarted.Wait(t + 300s) == 0s);
@@ -386,9 +399,29 @@ static void TestSite() {
     CHECK(json::parse(SellerQuery(R"({"query":{}})", "B"))["query"]["filters"]["trade_filters"]["filters"]["account"]["input"] == "B");
 
     const std::vector<std::string> leagues = ParseLeagues(R"({"economyLeagues":[{"name":"HC New","hardcore":true,"indexed":true},{"name":"Standard"},
-        {"name":"New","hardcore":false,"indexed":true},{"name":"HC Early Access"},7]})");
-    CHECK((leagues == std::vector<std::string>{ "New", "HC New", "Standard" }));
+        {"name":"New","hardcore":false,"indexed":true},{"name":"HC Early Access"},{"name":null,"hardcore":null},{"name":"Hardcore","indexed":null},7]})");
+    CHECK((leagues == std::vector<std::string>{ "New", "HC New", "Standard", "Hardcore" }));
     CHECK(ParseLeagues(R"({"error":{"code":8,"message":"Unauthorized"}})").empty());
+
+    {   // A saved list serves at once, without a request.
+        const std::filesystem::path folder = g_repo / "x64" / "tests" / "leagues";
+        WriteFileSafely(folder / "leagues.json", R"({"economyLeagues":[{"name":"Saved","indexed":true}]})");
+        TradeService service(folder);
+        for (int i = 0; i < 100 && service.Leagues().empty(); ++i) Sleep(10);
+        CHECK(service.Leagues() == std::vector<std::string>{ "Saved" });
+        CHECK(!service.m_leaguesLoading && !service.m_leaguesFresh);
+    }
+
+    // A magic item is told by its class: its words can name a currency.
+    const auto magic = [](const char* itemClass, const char* name) {
+        Item i;
+        CHECK(ParseItem(std::string("Item Class: ") + itemClass + "\r\nRarity: Magic\r\n" + name + "\r\n--------\r\nItem Level: 80\r\n", g_data, i));
+        return i;
+    };
+    CHECK(magic("Rings", "Sanguine Iron Ring").base == "Iron Ring" && magic("Rings", "Sanguine Iron Ring").tradeTag.empty());
+    CHECK(magic("Rings", "Sanguine Iron Newring of X").category == "Ring" && !magic("Rings", "Sanguine Iron Newring of X").known);
+    CHECK(magic("Life Flasks", "Seething Ultimate Life Flask").known && magic("Charms", "Sanguine Ruby Charm of X").known);
+    CHECK(g_data.UniquesOf("Broadsword").empty() || g_data.UniquesOf("Broadsword").front() != "INCOMPLETE");
 
     std::vector<Listing> listings;   // a quality without its value is no reason to stop
     CHECK(ParseListings(R"({"result":[{"id":"a","listing":{"price":{"amount":2,"currency":"divine"}},"item":{"baseType":"Gold Ring","properties":[
@@ -439,7 +472,9 @@ static void TestLiveData(const std::string& league) {
 
 static void TestLive(bool searches) {
     TradeService service(g_repo / "x64" / "tests" / "service");   // kept, so that runs in a row spare the site
-    for (int i = 0; i < 100 && service.Leagues().empty(); ++i) Sleep(100);
+    service.RefreshLeagues();
+    for (int i = 0; i < 200 && !service.m_leaguesFresh; ++i) Sleep(100);
+    CHECK(service.m_leaguesFresh);
     const std::vector<std::string> leagues = service.Leagues();
     CHECK(!leagues.empty());
     if (leagues.empty()) return;

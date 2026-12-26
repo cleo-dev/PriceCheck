@@ -22,7 +22,9 @@
 #include "TradeService.h"
 #include "Trends.h"
 #include "Widgets.h"
+#include "Worker.h"
 
+#include <objbase.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -171,7 +173,7 @@ struct Settings {
     int  place = kCenter;              // of the window: index of kPlaceIds
     int  x = 100, y = 100;             // of its corner, when fixed
     bool locked = false;               // the mouse cannot drag it
-    bool searchAtOnce = true;
+    bool searchAtOnce = false;         // the site's limits are shared with other programs
     bool showMinor = false;            // the hidden mods from the start
     float opacity = 0.95f;
     bool pictures = true;
@@ -194,12 +196,14 @@ public:
         BindImGui();
         LoadSettings();
         std::error_code error;
-        std::filesystem::remove(DirectoryPath() / "config" / "session.bin", error);   // the trade site login that versions up to 1.4.1 could keep
+        for (const char* name : { "session.bin", "session.bin.tmp" })   // the trade site login that versions up to 1.4.1 could keep
+            std::filesystem::remove(DirectoryPath() / "config" / name, error);
         const std::filesystem::path cache = DirectoryPath() / "cache";
         m_store = std::make_unique<DataStore>(DirectoryPath() / "data", cache, m_settings.updates, m_settings.gameLanguage);
         m_service = std::make_unique<TradeService>(cache);
         m_trends = std::make_unique<Trends>();
         m_images = std::make_unique<Images>(cache / "images");
+        m_opener = std::make_unique<Worker>();
         m_copier = std::make_unique<ItemCopier>();
         ApplyHotkey();
     }
@@ -222,6 +226,10 @@ public:
         else if (copied) Open(*copied);
         else if (m_open && m_waitingText && TablesReady(*m_waitingText)) Open(std::string(*m_waitingText));   // the tables are there now
         if (m_open && ClickedOutside()) m_open = false;   // the click itself says who gets the keyboard
+        if (m_edit) {   // back in the game, by whatever way: the keys are its again
+            if (!m_copier->GameInFront()) m_editInFront = true;
+            else if (m_editInFront || GetTickCount64() - m_editSince > 500) EndEdit();
+        }
         if (m_open && m_naming) NameUnique();
         if (m_open) DrawWindow();
         else m_edit.reset();
@@ -326,6 +334,7 @@ private:
 
     void Stop() {
         m_copier.reset();
+        m_opener.reset();
         m_images.reset();
         m_trends.reset();
         m_service.reset();
@@ -503,6 +512,7 @@ private:
         bool changed = false;
         FitCombo(m_settings.league.empty() ? current : m_settings.league);
         if (ImGui::BeginCombo("##league", m_settings.league.empty() ? current.c_str() : m_settings.league.c_str())) {
+            if (m_service) m_service->RefreshLeagues();
             if (ImGui::Selectable(current.c_str(), m_settings.league.empty())) { m_settings.league.clear(); changed = true; }
             for (const std::string& league : leagues) {
                 ImGui::PushID(league.c_str());
@@ -579,6 +589,7 @@ private:
         try { parsed = ParseItem(text, *m_data, m_item, base); } catch (const std::exception&) {}
         if (!parsed) { m_problem = I18n::Key("problem_not_understood"); return; }
         m_text = text;
+        m_service->RefreshLeagues();
         m_translated = m_item.language != "en" && CanDraw(text);
         if (!m_translated) {
             for (ParsedStat& s : m_item.stats)
@@ -713,8 +724,13 @@ private:
         OpenUrl(url);
     }
 
-    static void OpenUrl(const std::string& url) {
-        ShellExecuteW(nullptr, L"open", std::wstring(url.begin(), url.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    // On a thread of its own: the browser can take a while to start, and the game's overlay waits for this one.
+    void OpenUrl(const std::string& url) const {
+        m_opener->Post([link = std::wstring(url.begin(), url.end())] {
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            if (SUCCEEDED(com)) CoUninitialize();
+        });
     }
 
     // A click on a listing: the seller's listings of this search, on the site.
@@ -817,7 +833,7 @@ private:
     }
 
     bool ClickedOutside() {
-        const bool down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        const bool down = (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
         const bool clicked = down && !m_mouseWasDown;
         m_mouseWasDown = down;
         if (!clicked || m_place || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return false;
@@ -908,7 +924,7 @@ private:
         BeginCard("##item");
         const float em = ImGui::GetFontSize();
         const float left = ImGui::GetCursorScreenPos().x, width = ImGui::GetContentRegionAvail().x;
-        const float center = left + width * 0.5f, inner = width - em * 7.4f;
+        const float center = left + width * 0.5f;
 
         const bool anyBase = CanSearchCategory(m_item);
         const std::string base = m_item.shownBase != m_item.shownName ? m_item.shownBase : std::string();
@@ -965,7 +981,9 @@ private:
             } else {
                 spans = { { f.text, f.id.empty() ? kFaint : f.type == "pseudo" ? kTotal : f.type == "enchant" || f.type == "rune" ? kRune : kMod } };
             }
-            if (Line("##line", spans, center, property ? width : inner, f.enabled, !f.id.empty())) Toggle(f, !f.enabled);
+            // The kind at the right edge keeps its place: the text breaks before it.
+            const float room = (std::max)(em * 3.7f, Measure(KindText(f), kNoteScale).x + em * 0.6f);
+            if (Line("##line", spans, center, property ? width : width - room * 2.0f, f.enabled, !f.id.empty())) Toggle(f, !f.enabled);
             if (f.id.empty()) PluginUi::Tip(I18n::Tr("stat_not_searchable"));
             else if (scaled) PluginUi::Tip(I18n::Tr("at_quality_tip"));
             else if (f.roll >= 0) PluginUi::Tip(I18n::TrF("stat_roll", { { "percent", std::to_string(f.roll) + "%" } }).c_str());
@@ -1054,16 +1072,19 @@ private:
     }
 
     // Tier (or roll) at the left edge, what kind of modifier it is at the right edge.
+    static constexpr float kNoteScale = 0.85f;
+    static std::string_view KindText(const Filter& f) { return f.id.starts_with("pseudo.pseudo_number_of_") ? "" : TypeText(f.type); }
+
     static void DrawNotes(const Filter& f, float left, float width, float top) {
         using namespace Widgets;
-        constexpr float kSmall = 0.85f;
+        constexpr float kSmall = kNoteScale;
         const float y = top + ImGui::GetFontSize() * (1.0f - kSmall) * 0.6f;
         if (f.affix || f.tier > 0)
             Draw(ImVec2(left, y), f.affix == 'P' ? kPrefix : f.affix == 'S' ? kSuffix : kDim,
                  std::string(1, f.affix ? f.affix : 'T') + (f.tier > 0 ? std::to_string(f.tier) : ""), kSmall);
         else if (f.roll >= 0)
             Draw(ImVec2(left, y), kRoll, std::to_string(f.roll) + "%", kSmall);
-        const std::string_view type = f.id.starts_with("pseudo.pseudo_number_of_") ? "" : TypeText(f.type);
+        const std::string_view type = KindText(f);
         if (!type.empty()) Draw(ImVec2(left + width - Measure(type, kSmall).x, y), kFaint, type, kSmall);
     }
 
@@ -1185,6 +1206,8 @@ private:
     void StartEdit(Box box) {
         const std::optional<double>& limit = Limit(box);
         m_edit = Edit{ box, limit ? Short(*limit) : std::string(), true };
+        m_editInFront = false;
+        m_editSince = GetTickCount64();
     }
 
     // Takes over what was typed; an empty box is no limit.
@@ -1433,6 +1456,7 @@ private:
         const char* text = "";
         switch (state.error) {
         case SearchError::Network:     text = I18n::Tr("error_network"); break;
+        case SearchError::Leagues:     text = I18n::Tr("error_leagues"); break;
         case SearchError::RateLimited: text = I18n::Tr("error_rate_limited"); break;
         case SearchError::Blocked:     text = I18n::Tr("error_blocked"); break;
         case SearchError::Login:       text = I18n::Tr("error_login"); break;
@@ -1442,7 +1466,8 @@ private:
         ImGui::PushTextWrapPos(0.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, Widgets::kWarn);
         Show(text);
-        if (left > 0) Show(I18n::TrF("retry_in", { { "seconds", std::to_string(left) } }));
+        if (left > 180) Show(I18n::TrF("retry_in_minutes", { { "minutes", std::to_string((left + 59) / 60) } }));
+        else if (left > 0) Show(I18n::TrF("retry_in", { { "seconds", std::to_string(left) } }));
         ImGui::PopStyleColor();
         if (!state.detail.empty()) ImGui::TextDisabled("%s", state.detail.c_str());
         ImGui::PopTextWrapPos();
@@ -1581,6 +1606,7 @@ private:
     std::unique_ptr<TradeService> m_service;
     std::unique_ptr<Trends> m_trends;
     std::unique_ptr<Images> m_images;
+    std::unique_ptr<Worker> m_opener;      // of links
     std::unique_ptr<ItemCopier> m_copier;
 
     struct Row { size_t filter; float top, bottom; };
@@ -1590,6 +1616,8 @@ private:
     bool m_holding = false;                // and is held there
     int  m_settled = 0;                    // frames since the results came
     std::optional<Edit> m_edit;            // the box typed into
+    bool m_editInFront = false;            // a window of the program came to the front since
+    ULONGLONG m_editSince = 0;
     bool m_editDrawn = false;
     bool m_mouseWasDown = false;
     bool m_showMinor = false;
@@ -1632,6 +1660,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* plugin) { delete plu
 POEFIXER_PLUGIN_INFO(
     "PriceCheck",
     "Price Check",
-    "1.5.2",
+    "1.5.3",
     "cleo-dev",
     "Press Alt+E over an item to see its price and the cheapest trade listings without leaving the game.")

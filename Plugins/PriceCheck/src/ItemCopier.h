@@ -30,9 +30,12 @@ public:
     void SetPaused(bool paused) { m_paused = paused; }           // no presses are answered
 
     // While a number is typed into the window its keys come here and not to the game: digits, point,
-    // minus, Backspace, Delete, Tab and Enter.
+    // minus, Backspace, Delete, Tab and Enter. Only while a window of this program is in front: with
+    // the game in front they are never taken.
     void SetTyping(bool typing) { m_typing = typing; }
     std::vector<int> TakeKeys();                                 // virtual keys pressed since the last call
+
+    bool GameInFront() const { const HWND game = m_game; return game && GetForegroundWindow() == game; }
 
     // The hotkey's Ctrl, Alt or Shift are still down: the window leaves the mouse to the game until
     // they are up, for a second at most.

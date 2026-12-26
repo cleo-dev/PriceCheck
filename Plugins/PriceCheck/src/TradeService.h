@@ -36,7 +36,7 @@ struct Listing {
 };
 
 enum class SearchStatus { Idle, Searching, Done, Failed };
-enum class SearchError { None, Network, RateLimited, Blocked, Login, Rejected, Server };
+enum class SearchError { None, Network, Leagues /* the current one is not known */, RateLimited, Blocked, Login, Rejected, Server };
 
 struct SearchState {
     SearchStatus status = SearchStatus::Idle;
@@ -65,6 +65,7 @@ public:
     TradeService& operator=(const TradeService&) = delete;
 
     std::vector<std::string> Leagues() const;   // the current softcore league first; empty until known
+    void RefreshLeagues();                      // asks for the list when the one known is old; cheap, does not wait
 
     // Each replaces a search that has not started yet. An empty league, or one that ended, is the
     // current softcore one. `fallback` is searched when the site does not know the item of `query`.
@@ -79,8 +80,10 @@ public:
 private:
     unsigned Begin();
     void Post(unsigned generation, std::function<void(HttpClient&)> job);
-    void LoadLeagues(HttpClient& http);
-    std::string ResolveLeague(HttpClient& http, const std::string& wanted);
+    void LoadLeagues();
+    std::string ResolveLeague(const std::string& wanted);
+    bool WaitForLeagues();                      // for the answer to RefreshLeagues; false when stopping
+    void FailLeagues(SearchState& state, unsigned generation);
     std::optional<HttpResponse> Ask(HttpClient& http, RateLimiter& limiter, const std::wstring& path, const std::string* body,
                                     SearchState& state, unsigned generation);
     bool Good(RateLimiter& limiter, const HttpResponse& r, SearchState& state, unsigned generation);
@@ -96,18 +99,20 @@ private:
     const std::filesystem::path m_leagueFile;   // the last list, for when the site gives none
 
     // The worker's own.
-    RateLimiter m_searchLimit{ { { 5, 10 }, { 15, 60 }, { 30, 300 } } };
-    RateLimiter m_fetchLimit{ { { 12, 4 }, { 16, 12 }, { 50, 300 } } };
+    RateLimiter m_searchLimit{ { { 5, 10 }, { 15, 60 }, { 30, 300 }, { 600, 21600 } } };
+    RateLimiter m_fetchLimit{ { { 12, 4 }, { 16, 12 }, { 50, 300 }, { 1000, 21600 } } };
     RateLimiter m_exchangeLimit{ { { 5, 15 }, { 10, 90 }, { 30, 300 } } };
     std::unordered_map<std::string, Cached> m_cache;
-    std::chrono::steady_clock::time_point m_leaguesUntil{};
-
     mutable std::mutex m_mutex;
     std::vector<std::string> m_leagues;
+    std::chrono::steady_clock::time_point m_leaguesUntil{};   // no new request for the list before
+    bool m_leaguesLoading = false;
+    bool m_leaguesFresh = false;                // of this session, not of the file
     unsigned m_generation = 0;                  // moves with every search and Reset
     SearchState m_state;
     unsigned m_version = 1;                     // moves with every change of m_state
 
+    Worker m_leagueWorker;                      // of its own: a slow poe.ninja holds no search
     Worker m_worker;                            // last: its jobs use everything above
 };
 

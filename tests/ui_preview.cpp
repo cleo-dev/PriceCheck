@@ -28,6 +28,8 @@
 #include "../Plugins/PriceCheck/lib/nlohmann/json.hpp"
 
 #define GetAsyncKeyState(key) 0   // not the mouse of whoever is at the computer
+static HWND g_front = nullptr;   // of the pretended desktop
+#define GetForegroundWindow() g_front
 #define private public   // the preview opens an item as the hotkey would
 #include "../Plugins/PriceCheck/src/PriceCheck.cpp"
 #undef private
@@ -73,6 +75,7 @@ static const Pixels& ReadTexture(ImTextureID id) {
 
 // What the host's inventory reads: one tab with cells of 50 pixels at 100, 100.
 static bool g_automation = false;
+static HWND g_game = nullptr;
 static std::vector<InventoryItemAbi> g_items;
 static InventoryItemAbi Cell(int x, const char* unique, int level) {
     InventoryItemAbi i{};
@@ -172,6 +175,7 @@ int main(int argc, char** argv) {
         return std::strlen(text) + 1;
     };
     host.get_host_automation_active = []() -> int32_t { return g_automation; };
+    host.game.get_game_window = []() -> HWND { return g_game; };
     host.inventory.scan = [](int32_t) {};
     host.inventory.enumerate = [](PsdkInventoryVisitorFn visit, void* data) {
         InventoryAbi tab{};
@@ -322,6 +326,18 @@ int main(int argc, char** argv) {
         click(upper);
         expect(!f.minimum && plugin.m_edit && plugin.m_edit->box.upper && plugin.m_edit->text == "90", "an emptied box is no limit");
         plugin.m_edit.reset();
+
+        // The game comes to the front while a number is typed: the number stays, the typing ends.
+        const HWND game = reinterpret_cast<HWND>(0x7001), overlay = reinterpret_cast<HWND>(0x7002);
+        g_game = game;
+        g_front = overlay;
+        click(box);
+        type({ '3', '3' });
+        expect(plugin.m_edit && plugin.m_copier->m_typing, "typing goes on while the overlay is in front");
+        g_front = game;
+        frame(box, -1, false);
+        expect(!plugin.m_edit && !plugin.m_copier->m_typing && f.minimum == 33.0 && plugin.m_open, "typing ends when the game is in front again");
+        g_game = g_front = nullptr;
     }
     // The other places.
     plugin.m_settings.place = kFixed;

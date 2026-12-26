@@ -1,5 +1,9 @@
-- The plugin no longer downloads anything from its own repository: the item data comes with each version. The trade site's own lists of modifiers, items and currencies are still updated twice a day, so a patch's new ones work on its first day. This can be turned off in the settings.
-- It no longer looks for new versions by itself.
-- The tables downloaded by earlier versions are deleted when the plugin starts.
-- Built with the current plugin SDK, under its original names.
-- The plugin now has a licence: MIT.
+- The number keys, Tab and Enter go back to the game as soon as it is in front again, by whatever way. They are never taken while the game is in front.
+- "Search at once" is now off for new installations: click Search in the window. If you already use the plugin, your setting stays.
+- The plugin uses at most half of the trade site's 6-hour limit (300 searches). Searches in a row are free at first and get fewer as the 300 run out.
+- Magic items whose name starts like a currency (Sanguine Iron Ring) are recognised by their class.
+- Portuguese: superior items are recognised. French: chaos damage is read. Seven languages: 17 modifiers no longer search with the wrong sign.
+- The saved list of leagues is used at once and renewed in the background, at the first price check and not when the program starts. When the list is missing the message says so.
+- Long modifiers and sentences break into lines and no longer cover the word at the right or get cut.
+- Links open without holding the overlay, and swapped mouse buttons are respected.
+- Unfinished items of the game's data (INCOMPLETE, [DNT]) no longer appear.

@@ -8,8 +8,8 @@ named in English. lang/<code>.json has what the game writes in another language:
 copied item, its classes, the text of each stat and the name of each item. It names the stats and
 items of the English tables, not their place there, so files of different days fit together.
 
-The data workflow runs it every day. Installed plugins take the new tables from the main branch, so
-a game patch needs no new version. The manifest tells them what changed; its date moves only then.
+The data workflow runs it every day, for the next version of the plugin. The manifest's date moves
+only when something changed.
 """
 import datetime
 import hashlib
@@ -40,10 +40,15 @@ def parse_lines(text):
     return [json.loads(line) for line in text.split('\n') if line.strip()]
 
 
+def unfinished(name):
+    """What the game's data has but the game does not."""
+    return 'DNT' in re.split(r'[^A-Z]+', name) or name == 'INCOMPLETE'
+
+
 def convert_stat(stat, condition):
     trade = stat.get('trade') or {}
     ids = {kind: values[0] for kind, values in (trade.get('ids') or {}).items() if values}
-    if not ids:
+    if not ids or unfinished(stat['ref']):
         return None
     matchers = []
     for matcher in stat['matchers']:
@@ -84,7 +89,7 @@ def build_items(lines):
     items, seen = [], set()
     for line in lines:
         name = line.get('refName')
-        if not name or line['namespace'] not in NAMESPACES:
+        if not name or line['namespace'] not in NAMESPACES or unfinished(name):
             continue
         item = (NAMESPACES[line['namespace']], name,
                 (line.get('craftable') or {}).get('category', ''),
@@ -101,7 +106,7 @@ def build_icons(lines):
     icons = {}
     for line in lines:
         name, icon = line.get('refName'), line.get('icon', '')
-        if name and line['namespace'] in NAMESPACES and icon.startswith(IMAGES + '/gen/image/'):
+        if name and not unfinished(name) and line['namespace'] in NAMESPACES and icon.startswith(IMAGES + '/gen/image/'):
             icons.setdefault(NAMESPACES[line['namespace']] + name,
                              [icon[len(IMAGES):], line.get('w', 1), line.get('h', 1)])
     return icons
@@ -131,8 +136,11 @@ WORDS = {
     'crafted': 'CRAFTED_MODIFIER', 'fractured': 'FRACTURED_MODIFIER', 'desecrated': 'DESECRATED_MODIFIER',
 }
 # The source lacks this one.
-CHAOS_DAMAGE = {'de': 'Chaosschaden', 'fr': 'Dégâts de chaos', 'es': 'Daño de caos', 'pt_BR': 'Dano de Caos', 'ru': 'Урон хаосом',
+CHAOS_DAMAGE = {'de': 'Chaosschaden', 'fr': 'Dégâts de Chaos', 'es': 'Daño de caos', 'pt_BR': 'Dano de Caos', 'ru': 'Урон хаосом',
                 'ko': '카오스 피해', 'ja': '混沌ダメージ', 'th': 'ความเสียหายเคออส'}
+
+# What the game writes around the name of a superior item and the source lacks.
+SUPERIOR = {'pt_BR': [['', ' de Qualidade Superior']]}
 
 
 def clean(text):
@@ -169,20 +177,30 @@ def build_words(code, text):
     words['level'] = re.search(r'\(\?:(\w[^\[(]*)\[', patterns['REQUIRES_LINE'])[1].strip()
     words['tier'] = re.search(r'\\\(([^\\(]*?)\s*: \(\?<tier>', patterns['MODIFIER_LINE'])[1]
     words['unidentified'] = re.match(r'\^([^(\\]+)', patterns['UNIDENTIFIED'])[1].strip()
-    words['superior'] = around(patterns['ITEM_SUPERIOR'])
+    words['superior'] = SUPERIOR.get(code, []) + around(patterns['ITEM_SUPERIOR'])
     words['exceptional'] = around(patterns['ITEM_EXCEPTIONAL'])
     if not all(words.values()):
         sys.exit(f'{code}: a word is missing: {[k for k, v in words.items() if not v]}')
     return words
 
 
+def fix_sign(texts, english):
+    """The source marks a few texts as the negated one ("reduced") that are the plain one."""
+    plain = lambda t: '#' in t[0] and t[1] is None and not t[2]
+    negated = [t for t in texts if '#' in t[0] and t[1] is None and t[2]]
+    if len(negated) == 1 and any(map(plain, english)) and not any(map(plain, texts)):
+        negated[0][2] = 0
+
+
 def build_language(code, stats, item_lines, words, classes, english):
     known = {(s['r'], min(s['t'].values())): place for place, s in enumerate(english)}
     rows = [[s['r'], min(s['t'].values()), list(map(list, dict.fromkeys((clean(m[0]), m[1], m[2]) for m in s['m'])))] for s in stats]
+    for row in rows:
+        fix_sign(row[2], english[known[row[0], row[1]]]['m'] if (row[0], row[1]) in known else [])
     # Where two stats share a text the parser goes by their order.
     rows = sorted((row for row in rows if (row[0], row[1]) in known), key=lambda row: known[row[0], row[1]])
     names = [(NAMESPACES[line['namespace']], clean(line['name']), line['refName']) for line in item_lines
-             if line.get('refName') and line.get('name') and line['namespace'] in NAMESPACES]
+             if line.get('refName') and line.get('name') and line['namespace'] in NAMESPACES and not unfinished(line['refName'])]
     if len(rows) < len(english) * 0.95 or len(names) < 4000:
         sys.exit(f'{code}: the source data looks incomplete; nothing was written.')
     return {'code': code, 'words': words, 'classes': classes, 'stats': rows,

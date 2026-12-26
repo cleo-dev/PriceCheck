@@ -114,7 +114,7 @@ HttpResponse HttpClient::Request(const wchar_t* method, const std::wstring& path
         return WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1 && !pending.failed;
     };
     const auto run = [&] {
-        const wchar_t* headers = json.empty() ? L"Accept: */*" : L"Accept: */*\r\nContent-Type: application/json";
+        const wchar_t* headers = json.empty() ? L"Accept: */*\r\nAccept-Language: en-US" : L"Accept: */*\r\nAccept-Language: en-US\r\nContent-Type: application/json";
         const DWORD length = static_cast<DWORD>(json.size());
         if (!finished(WinHttpSendRequest(request, headers, static_cast<DWORD>(-1),
                                          json.empty() ? nullptr : const_cast<char*>(json.data()), length, length, context)))

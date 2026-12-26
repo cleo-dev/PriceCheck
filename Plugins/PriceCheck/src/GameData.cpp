@@ -142,6 +142,7 @@ const Words& GameData::WordsOf(const std::string& language) const {
 }
 
 void GameData::AddItem(ItemInfo info) {
+    if (info.name == "INCOMPLETE" || info.name.starts_with("[DNT")) return;   // in the site's list, not in the game
     const size_t index = m_items.size();
     m_itemByName.emplace(info.ns + info.name, index);
     if (!info.tradeTag.empty()) m_itemByTag.emplace(info.tradeTag, index);
@@ -308,6 +309,8 @@ std::string CategoryOfClass(const std::string& itemClass) {
         { "Two Hand Axes", "Two Hand Axe" }, { "Two Hand Maces", "Two Hand Mace" }, { "Two Hand Swords", "Two Hand Sword" },
         { "Wands", "Wand" }, { "Quarterstaves", "Warstaff" }, { "Crossbows", "Crossbow" }, { "Spears", "Spear" },
         { "Flails", "Flail" }, { "Talismans", "Talisman" }, { "Jewels", "Jewel" }, { "Waystones", "Map" }, { "Tablet", "TowerAugment" },
+        { "Life Flasks", "Flask" }, { "Mana Flasks", "Flask" }, { "Charms", "Charm" }, { "Relics", "Relic" }, { "Small Relics", "Relic" },
+        { "Medium Relics", "Relic" }, { "Large Relics", "Relic" }, { "Sanctified Relics", "Relic" },
     };
     const auto it = table.find(itemClass);
     return it == table.end() ? std::string() : it->second;
